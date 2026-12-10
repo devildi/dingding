@@ -5,9 +5,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.util.Log
+import com.example.dingding.DEFAULT_DAILY_HOURS
 import com.example.dingding.PunchWidgetProvider
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
+import com.google.gson.reflect.TypeToken
 import fi.iki.elonen.NanoHTTPD
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -28,6 +30,7 @@ private const val PREF_PUNCHES = "punches"
 private const val PREF_DAILY_HOURS = "daily_hours"
 private const val PREF_PLANNED_DAILY_HOURS = "planned_daily_hours"
 private const val PREF_PLANNED_SET_DATE = "planned_set_date"
+private const val PREF_PLANNED_BASELINE_HOURS = "planned_baseline_hours"
 private const val PREF_SELECTED_CALENDAR_DATES = "selected_calendar_dates"
 private const val PREF_ADJUST_MONTH = "adjust_month"
 private const val PREF_ADJUST_HOURS = "adjust_hours"
@@ -35,6 +38,9 @@ private const val PREF_ADJUST_END = "adjust_end"
 private const val PREF_PUNCH_MODE = "punch_mode"
 private const val PREF_SCHEDULE_SHIFTS = "schedule_shifts"
 private const val PREF_SCHEDULE_DEFAULT_USER = "schedule_default_user"
+private const val PREF_COUNTDOWN_TITLE = "countdown_title"
+private const val PREF_COUNTDOWN_DATE = "countdown_date"
+private const val PREF_RECIPES_JSON = "recipes_json"
 
 data class AdjustInfoBackup(
     val month: String,
@@ -50,11 +56,15 @@ data class DingdingBackupData(
     val dailyHours: Double = 7.5,
     val plannedDailyHours: Double = 7.5,
     val plannedSetDate: String? = null,
+    val plannedBaselineHours: Double? = null,
     val selectedCalendarDates: List<String> = emptyList(),
     val adjustInfo: AdjustInfoBackup? = null,
     val punchMode: Int = 0,
     val scheduleShifts: String = "",
-    val scheduleDefaultUser: String = ""
+    val scheduleDefaultUser: String = "",
+    val countdownTitle: String? = null,
+    val countdownDate: String? = null,
+    val recipesJson: String? = null
 )
 
 data class BackupSummary(
@@ -64,7 +74,11 @@ data class BackupSummary(
     val calendarDateCount: Int,
     val hasAdjustInfo: Boolean,
     val totalSizeBytes: Long,
-    val scheduleShiftCount: Int = 0
+    val scheduleShiftCount: Int = 0,
+    val recipeDayCount: Int = 0,
+    val hasCountdown: Boolean = false,
+    val hasCustomDailyHours: Boolean = false,
+    val customDailyHours: Double? = null
 )
 
 data class ImportSummary(
@@ -73,7 +87,11 @@ data class ImportSummary(
     val overrideCount: Int,
     val calendarDateCount: Int,
     val hasAdjustInfo: Boolean,
-    val scheduleShiftCount: Int = 0
+    val scheduleShiftCount: Int = 0,
+    val recipeDayCount: Int = 0,
+    val hasCountdown: Boolean = false,
+    val hasCustomDailyHours: Boolean = false,
+    val customDailyHours: Double? = null
 )
 
 sealed class SyncServerState {
@@ -121,9 +139,14 @@ class SyncManager(private val context: Context) {
         }
 
         // 3. Other fields
-        val dailyHours = prefs.getFloat(PREF_DAILY_HOURS, 7.5f).toDouble()
-        val plannedDailyHours = prefs.getFloat(PREF_PLANNED_DAILY_HOURS, 7.5f).toDouble()
+        val dailyHours = prefs.getFloat(PREF_DAILY_HOURS, DEFAULT_DAILY_HOURS.toFloat()).toDouble()
+        val hasCustomDailyHours = kotlin.math.abs(dailyHours - DEFAULT_DAILY_HOURS) > 1e-4
+        val plannedDailyHours = prefs.getFloat(PREF_PLANNED_DAILY_HOURS, DEFAULT_DAILY_HOURS.toFloat()).toDouble()
         val plannedSetDate = prefs.getString(PREF_PLANNED_SET_DATE, null)
+        val plannedBaselineHours = if (prefs.contains(PREF_PLANNED_BASELINE_HOURS)) {
+            Double.fromBits(prefs.getLong(PREF_PLANNED_BASELINE_HOURS, Double.NaN.toRawBits()))
+                .takeIf { !it.isNaN() && it >= 0.0 }
+        } else null
         val rawSelectedDates = prefs.getString(PREF_SELECTED_CALENDAR_DATES, "") ?: ""
         val selectedDatesList = if (rawSelectedDates.isNotBlank()) {
             rawSelectedDates.split(",").filter { it.isNotBlank() }
@@ -141,20 +164,30 @@ class SyncManager(private val context: Context) {
         val punchMode = prefs.getInt(PREF_PUNCH_MODE, 0)
         val scheduleShifts = prefs.getString(PREF_SCHEDULE_SHIFTS, "") ?: ""
         val scheduleDefaultUser = prefs.getString(PREF_SCHEDULE_DEFAULT_USER, "") ?: ""
+        val countdownTitle = prefs.getString(PREF_COUNTDOWN_TITLE, null)?.trim()?.takeIf { it.isNotEmpty() }
+        val countdownDate = prefs.getString(PREF_COUNTDOWN_DATE, null)?.trim()?.takeIf { it.isNotEmpty() }
+        val hasCountdown = countdownTitle != null && countdownDate != null
+        val rawRecipesJson = prefs.getString(PREF_RECIPES_JSON, null)
+        val recipeDayCount = countRecipeDays(rawRecipesJson)
+        val recipesJson = if (recipeDayCount > 0) rawRecipesJson else null
 
         val backupData = DingdingBackupData(
             version = 1,
             timestamp = System.currentTimeMillis(),
             punches = punchesList,
             overrides = overridesMap,
-            dailyHours = dailyHours,
+            dailyHours = if (hasCustomDailyHours) dailyHours else DEFAULT_DAILY_HOURS,
             plannedDailyHours = plannedDailyHours,
             plannedSetDate = plannedSetDate,
+            plannedBaselineHours = plannedBaselineHours,
             selectedCalendarDates = selectedDatesList,
             adjustInfo = adjustInfoBackup,
             punchMode = punchMode,
             scheduleShifts = scheduleShifts,
-            scheduleDefaultUser = scheduleDefaultUser
+            scheduleDefaultUser = scheduleDefaultUser,
+            countdownTitle = if (hasCountdown) countdownTitle else null,
+            countdownDate = if (hasCountdown) countdownDate else null,
+            recipesJson = recipesJson
         )
 
         val json = gson.toJson(backupData)
@@ -171,8 +204,21 @@ class SyncManager(private val context: Context) {
             calendarDateCount = selectedDatesList.size,
             hasAdjustInfo = adjustInfoBackup != null,
             totalSizeBytes = zipFile.length(),
-            scheduleShiftCount = shiftCount
+            scheduleShiftCount = shiftCount,
+            recipeDayCount = recipeDayCount,
+            hasCountdown = hasCountdown,
+            hasCustomDailyHours = hasCustomDailyHours,
+            customDailyHours = if (hasCustomDailyHours) dailyHours else null
         )
+    }
+
+    private fun countRecipeDays(recipesJson: String?): Int {
+        if (recipesJson.isNullOrBlank()) return 0
+        return runCatching {
+            val type = object : TypeToken<Map<String, Any>>() {}.type
+            val map: Map<String, Any>? = gson.fromJson(recipesJson, type)
+            map?.size ?: 0
+        }.getOrDefault(0)
     }
 
     private fun zipSingleFile(inputFile: File, outputZip: File) {
@@ -253,15 +299,29 @@ class SyncManager(private val context: Context) {
             }
             edit.putString(PREF_OVERRIDES, serializedOverrides)
 
-            // 3. Daily Hours
-            edit.putFloat(PREF_DAILY_HOURS, backupData.dailyHours.toFloat())
+            // 3. Daily Hours（非默认时写入，默认 7.5 时移除自定义覆盖）
+            val hasCustomDailyHours = !backupData.dailyHours.isNaN() &&
+                backupData.dailyHours > 0.0 &&
+                kotlin.math.abs(backupData.dailyHours - DEFAULT_DAILY_HOURS) > 1e-4
+            if (hasCustomDailyHours) {
+                edit.putFloat(PREF_DAILY_HOURS, backupData.dailyHours.toFloat())
+            } else {
+                edit.remove(PREF_DAILY_HOURS)
+            }
             edit.putFloat(PREF_PLANNED_DAILY_HOURS, backupData.plannedDailyHours.toFloat())
 
-            // 4. Planned set date
+            // 4. Planned set date & baseline hours
             if (!backupData.plannedSetDate.isNullOrBlank()) {
                 edit.putString(PREF_PLANNED_SET_DATE, backupData.plannedSetDate)
+                val baseH = backupData.plannedBaselineHours
+                if (baseH != null && !baseH.isNaN() && baseH >= 0.0) {
+                    edit.putLong(PREF_PLANNED_BASELINE_HOURS, baseH.toRawBits())
+                } else {
+                    edit.remove(PREF_PLANNED_BASELINE_HOURS)
+                }
             } else {
                 edit.remove(PREF_PLANNED_SET_DATE)
+                edit.remove(PREF_PLANNED_BASELINE_HOURS)
             }
 
             // 5. Selected calendar dates
@@ -286,9 +346,31 @@ class SyncManager(private val context: Context) {
             // 8. Schedule shifts & default user
             if (backupData.scheduleShifts.isNotBlank()) {
                 edit.putString(PREF_SCHEDULE_SHIFTS, backupData.scheduleShifts)
+            } else {
+                edit.remove(PREF_SCHEDULE_SHIFTS)
             }
             if (backupData.scheduleDefaultUser.isNotBlank()) {
                 edit.putString(PREF_SCHEDULE_DEFAULT_USER, backupData.scheduleDefaultUser)
+            } else {
+                edit.remove(PREF_SCHEDULE_DEFAULT_USER)
+            }
+
+            // 9. Countdown info
+            val hasCountdown = !backupData.countdownTitle.isNullOrBlank() && !backupData.countdownDate.isNullOrBlank()
+            if (hasCountdown) {
+                edit.putString(PREF_COUNTDOWN_TITLE, backupData.countdownTitle!!.trim())
+                edit.putString(PREF_COUNTDOWN_DATE, backupData.countdownDate!!.trim())
+            } else {
+                edit.remove(PREF_COUNTDOWN_TITLE)
+                edit.remove(PREF_COUNTDOWN_DATE)
+            }
+
+            // 10. Recipes
+            val recipeDayCount = countRecipeDays(backupData.recipesJson)
+            if (recipeDayCount > 0 && !backupData.recipesJson.isNullOrBlank()) {
+                edit.putString(PREF_RECIPES_JSON, backupData.recipesJson)
+            } else {
+                edit.remove(PREF_RECIPES_JSON)
             }
 
             edit.apply()
@@ -321,7 +403,11 @@ class SyncManager(private val context: Context) {
                 overrideCount = backupData.overrides.size,
                 calendarDateCount = backupData.selectedCalendarDates.size,
                 hasAdjustInfo = backupData.adjustInfo != null,
-                scheduleShiftCount = shiftCount
+                scheduleShiftCount = shiftCount,
+                recipeDayCount = recipeDayCount,
+                hasCountdown = hasCountdown,
+                hasCustomDailyHours = hasCustomDailyHours,
+                customDailyHours = if (hasCustomDailyHours) backupData.dailyHours else null
             )
         } catch (e: Exception) {
             // 通知发送端：同步失败

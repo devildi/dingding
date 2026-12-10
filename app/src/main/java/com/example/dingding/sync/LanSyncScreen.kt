@@ -2,6 +2,7 @@ package com.example.dingding.sync
 
 import android.content.Context
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -128,6 +129,14 @@ fun LanSyncScreen(
         }
     }
 
+    BackHandler {
+        if (mode != SyncMode.NONE) {
+            mode = SyncMode.NONE
+        } else {
+            onDismissRequest()
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -232,12 +241,15 @@ fun LanSyncScreen(
 
                             val summary = backupSummary
                             if (summary != null) {
-                                val piData = mapOf(
+                                val piData = linkedMapOf(
                                     "打卡记录" to summary.punchCount,
                                     "工作日设置" to summary.overrideCount,
                                     "计划日历" to summary.calendarDateCount,
                                     "工时修正" to if (summary.hasAdjustInfo) 1 else 0,
-                                    "排班记录" to summary.scheduleShiftCount
+                                    "排班记录" to summary.scheduleShiftCount,
+                                    "菜谱数据" to summary.recipeDayCount,
+                                    "倒数日" to if (summary.hasCountdown) 1 else 0,
+                                    "每日工时" to if (summary.hasCustomDailyHours) 1 else 0
                                 ).filter { it.value > 0 }
 
                                 if (piData.isNotEmpty()) {
@@ -248,11 +260,14 @@ fun LanSyncScreen(
                                             MaterialTheme.colorScheme.secondary,
                                             MaterialTheme.colorScheme.tertiary,
                                             MaterialTheme.colorScheme.error,
-                                            Color(0xFFF59E0B)
+                                            Color(0xFFF59E0B),
+                                            Color(0xFF10B981),
+                                            Color(0xFF3B82F6),
+                                            Color(0xFF8B5CF6)
                                         )
                                     )
                                 } else {
-                                    Text("当前暂无打卡数据", style = MaterialTheme.typography.bodyMedium)
+                                    Text("当前暂无可同步数据", style = MaterialTheme.typography.bodyMedium)
                                 }
 
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -473,7 +488,17 @@ fun LanSyncScreen(
                                     val summary = syncManager.importData(targetIp)
                                     val sizeKb = String.format("%.1f", summary.totalSizeBytes / 1024.0)
                                     val shiftInfo = if (summary.scheduleShiftCount > 0) "\n排班记录: ${summary.scheduleShiftCount} 天" else ""
-                                    syncStatus = "同步成功！\n数据大小: ${sizeKb} KB\n打卡记录: ${summary.punchCount} 条\n工作日设置: ${summary.overrideCount} 项$shiftInfo"
+                                    val recipeInfo = if (summary.recipeDayCount > 0) "\n菜谱数据: ${summary.recipeDayCount} 天" else ""
+                                    val countdownInfo = if (summary.hasCountdown) "\n倒数日: 1 项" else ""
+                                    val dailyHoursInfo = if (summary.hasCustomDailyHours && summary.customDailyHours != null) {
+                                        val hoursText = if (summary.customDailyHours * 10.0 == kotlin.math.floor(summary.customDailyHours * 10.0)) {
+                                            String.format("%.1f", summary.customDailyHours)
+                                        } else {
+                                            summary.customDailyHours.toBigDecimal().stripTrailingZeros().toPlainString()
+                                        }
+                                        "\n每日工时: $hoursText 小时"
+                                    } else ""
+                                    syncStatus = "同步成功！\n数据大小: ${sizeKb} KB\n打卡记录: ${summary.punchCount} 条\n工作日设置: ${summary.overrideCount} 项$shiftInfo$recipeInfo$countdownInfo$dailyHoursInfo"
                                     isSuccess = true
                                     Toast.makeText(context, "数据同步成功！", Toast.LENGTH_SHORT).show()
                                     onSyncSuccess()

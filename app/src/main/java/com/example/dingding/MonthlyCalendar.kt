@@ -15,6 +15,7 @@ import android.os.Build
 import android.provider.OpenableColumns
 import android.widget.RemoteViews
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -23,8 +24,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,29 +47,40 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.material.ripple.rememberRipple
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -77,14 +91,18 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.draw.alpha
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.draw.clip
 import com.example.dingding.sync.LanSyncScreen
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
@@ -98,11 +116,13 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -111,6 +131,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.unit.Dp
@@ -133,13 +154,20 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
+import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.graphics.nativeCanvas
 
-@OptIn(ExperimentalFoundationApi::class)
+private enum class SecondCardPage {
+    PUNCH_RECORDS,
+    FEATURE_TWO,
+    FEATURE_THREE
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalAnimationApi::class)
 @Composable
 fun MonthlyCalendar(modifier: Modifier = Modifier) {
     var today by remember { mutableStateOf(LocalDate.now()) }
@@ -177,6 +205,7 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
     var dailyHours by remember(context) { mutableStateOf(loadDailyHours(context)) }
     var plannedDailyHours by remember(context) { mutableStateOf(loadPlannedDailyHours(context)) }
     var plannedSetDate by remember(context) { mutableStateOf(loadPlannedSetDate(context)) }
+    var plannedBaselineHours by remember(context) { mutableStateOf(loadPlannedBaselineHours(context)) }
     val scope = rememberCoroutineScope()
     var dialogDate by remember { mutableStateOf<LocalDate?>(null) }
     var clearPunchDate by remember { mutableStateOf<LocalDate?>(null) }
@@ -204,13 +233,13 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                         selectedDate = now
                     }
                     if (monthChanged) {
-                        plannedDailyHours = DEFAULT_PLANNED_DAILY_HOURS
-                        savePlannedDailyHours(context, DEFAULT_PLANNED_DAILY_HOURS)
+                        plannedDailyHours = dailyHours
+                        savePlannedDailyHours(context, dailyHours)
                         plannedSetDate = null
-                        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                            .edit()
-                            .remove(PREF_PLANNED_SET_DATE)
-                            .apply()
+                        clearPlannedSetDate(context)
+                        plannedBaselineHours = null
+                        savePlannedBaselineHours(context, null)
+                        saveSelectedCalendarDates(context, emptyList())
                     }
                 }
                 punches.clear()
@@ -278,6 +307,19 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
     var cooldownSeconds by remember { mutableStateOf(0) }
     var showResetAdjust by remember { mutableStateOf(false) }
     var showSyncScreen by remember { mutableStateOf(false) }
+    var showSettingsScreen by remember { mutableStateOf(false) }
+    var showClearRecipeDialog by remember { mutableStateOf(false) }
+    var showCountdownDialog by remember { mutableStateOf(false) }
+    var countdownInfo by remember(context) { mutableStateOf(loadCountdownInfo(context)) }
+    var countdownTitleInput by remember { mutableStateOf("") }
+    var countdownDateInput by remember { mutableStateOf(LocalDate.now()) }
+    var showStandardDailyHoursDialog by remember { mutableStateOf(false) }
+    var standardDailyHoursInput by remember { mutableStateOf("") }
+    val recipeMap = remember(context) {
+        mutableStateMapOf<LocalDate, DailyRecipe>().apply {
+            putAll(loadRecipes(context))
+        }
+    }
     var showDailyHoursDialog by remember { mutableStateOf(false) }
     var showScheduleDialog by remember { mutableStateOf(false) }
     var showClearScheduleDialog by remember { mutableStateOf(false) }
@@ -325,18 +367,29 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
     var punchMode by remember(context) { mutableStateOf(getPunchMode(context)) }
     var dailyHoursInput by remember { mutableStateOf("") }
     var plannedDailyHoursInput by remember { mutableStateOf("") }
-    val selectedCalendarDates = remember(context, today) {
+    val selectedCalendarDates = remember(context, yearMonth) {
         mutableStateListOf<LocalDate>().apply {
-            val saved = loadSelectedCalendarDates(context).filter { !it.isBefore(today) }
+            val saved = loadSelectedCalendarDates(context).filter { YearMonth.from(it) == yearMonth }
             addAll(saved)
         }
     }
+    val draftCalendarDates = remember { mutableStateListOf<LocalDate>() }
     var isSortDescending by remember { mutableStateOf(true) }
     val hasTargetDatePunches by remember {
         derivedStateOf {
             val targetDate = if (yearMonth == YearMonth.from(today)) (selectedDate ?: today) else selectedDate
             if (targetDate != null) {
                 punches.any { timestampToLocalDate(it) == targetDate }
+            } else {
+                false
+            }
+        }
+    }
+    val hasTargetDateRecipe by remember {
+        derivedStateOf {
+            val targetDate = if (yearMonth == YearMonth.from(today)) (selectedDate ?: today) else selectedDate
+            if (targetDate != null) {
+                recipeMap[targetDate]?.isEmpty() == false
             } else {
                 false
             }
@@ -356,24 +409,113 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
     }
     val density = LocalDensity.current
     var workSummaryHeightDp by remember { mutableStateOf(0.dp) }
-    var swipeOffsetX by remember { mutableStateOf(0f) }
 
-    val openPlanDialog: () -> Unit = {
-        val remainingHoursForPrefill = totalWorkHours - monthHours
-        val includesToday = today in selectedCalendarDates
+    var preferredSecondCardPage by remember { mutableStateOf(SecondCardPage.PUNCH_RECORDS) }
+    var verticalSlideDirection by remember { mutableStateOf(1) }
+    var isVerticalSwipeTransition by remember { mutableStateOf(false) }
+    val availableSecondCardPages by remember {
+        derivedStateOf {
+            buildList {
+                if (hasTargetDatePunches) add(SecondCardPage.PUNCH_RECORDS)
+                if (hasTargetDateRecipe) add(SecondCardPage.FEATURE_TWO)
+                if (countdownInfo != null) add(SecondCardPage.FEATURE_THREE)
+            }
+        }
+    }
+
+    val recipeFilePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                val parsed = RecipeExcelParser.parse(context, uri, yearMonth.year)
+                withContext(Dispatchers.Main) {
+                    if (parsed.isNullOrEmpty()) {
+                        Toast.makeText(context, "未能从表格中识别到菜谱数据", Toast.LENGTH_SHORT).show()
+                    } else {
+                        recipeMap.clear()
+                        recipeMap.putAll(parsed)
+                        saveRecipes(context, recipeMap.toMap())
+                        val minDate = parsed.keys.minOrNull()
+                        val maxDate = parsed.keys.maxOrNull()
+                        val rangeLabel = if (minDate != null && maxDate != null) {
+                            "（${minDate.monthValue}月${minDate.dayOfMonth}日 - ${maxDate.monthValue}月${maxDate.dayOfMonth}日）"
+                        } else ""
+                        Toast.makeText(context, "已导入 ${parsed.size} 天菜谱$rangeLabel", Toast.LENGTH_SHORT).show()
+                        val currentTarget = if (yearMonth == YearMonth.from(today)) (selectedDate ?: today) else selectedDate
+                        if (currentTarget != null && currentTarget in parsed.keys) {
+                            isVerticalSwipeTransition = false
+                            preferredSecondCardPage = SecondCardPage.FEATURE_TWO
+                        }
+                    }
+                }
+            }
+        }
+    }
+    val effectiveSecondCardPage by remember {
+        derivedStateOf {
+            val pages = availableSecondCardPages
+            when {
+                pages.isEmpty() -> null
+                preferredSecondCardPage in pages -> preferredSecondCardPage
+                else -> pages.first()
+            }
+        }
+    }
+    val switchSecondCardPage: (Int) -> Unit = { step ->
+        val pages = availableSecondCardPages
+        if (pages.size > 1) {
+            val current = effectiveSecondCardPage
+            val currentIndex = pages.indexOf(current).coerceAtLeast(0)
+            val nextIndex = ((currentIndex + step) % pages.size + pages.size) % pages.size
+            verticalSlideDirection = if (step >= 0) 1 else -1
+            isVerticalSwipeTransition = true
+            preferredSecondCardPage = pages[nextIndex]
+        }
+    }
+
+    val openPlanDialogWithAdjust: (AdjustInfo?) -> Unit = { targetAdjust ->
+        draftCalendarDates.clear()
+        draftCalendarDates.addAll(
+            selectedCalendarDates.filter { !it.isBefore(today) && YearMonth.from(it) == yearMonth }
+        )
+        val isTodayOdd = punches.count { timestampToLocalDate(it) == today } % 2 != 0
+        if (isTodayOdd && YearMonth.from(today) == yearMonth && draftCalendarDates.isNotEmpty() && today !in draftCalendarDates) {
+            draftCalendarDates.add(today)
+        }
+        val currentMonthHours = calculateMonthHoursWithAdjust(punches, yearMonth, targetAdjust)
+        val effectiveTodayH = calculateEffectiveTodayHours(punches, today, yearMonth, targetAdjust)
+        val remainingHoursForPrefill = totalWorkHours - currentMonthHours
+        val todayIsWorkday = YearMonth.from(today) == yearMonth && (overrides[today] ?: isDefaultWorkday(today))
+        val includesToday = if (draftCalendarDates.isNotEmpty()) {
+            today in draftCalendarDates
+        } else {
+            todayIsWorkday || isTodayOdd
+        }
         val totalNeeded = if (includesToday) {
-            todayHours + kotlin.math.max(0.0, remainingHoursForPrefill)
+            effectiveTodayH + kotlin.math.max(0.0, remainingHoursForPrefill)
         } else {
             kotlin.math.max(0.0, remainingHoursForPrefill)
         }
-        val daysFromPlan = if (plannedDailyHours > 0) {
+        val daysFromPlan = if (draftCalendarDates.isNotEmpty()) {
+            draftCalendarDates.size
+        } else if (plannedDailyHours > 0) {
             kotlin.math.ceil(totalNeeded / plannedDailyHours).toInt()
         } else {
             0
         }
         dailyHoursInput = daysFromPlan.toString()
-        plannedDailyHoursInput = String.format(locale, "%.1f", plannedDailyHours)
+        if (draftCalendarDates.isNotEmpty() && daysFromPlan > 0) {
+            val ceiled = kotlin.math.ceil((totalNeeded / daysFromPlan) * 10) / 10
+            plannedDailyHoursInput = String.format(locale, "%.1f", if (ceiled > 0.0) ceiled else plannedDailyHours)
+        } else {
+            plannedDailyHoursInput = String.format(locale, "%.1f", plannedDailyHours)
+        }
         showDailyHoursDialog = true
+    }
+
+    val openPlanDialog: () -> Unit = {
+        openPlanDialogWithAdjust(adjustInfo)
     }
 
     val latestPunch = punches.firstOrNull() ?: 0L
@@ -398,6 +540,10 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
         derivedStateOf {
             val currentPlannedDailyHours = plannedDailyHours
             val currentPlannedSetDate = plannedSetDate
+            val currentPlannedBaselineHours = plannedBaselineHours
+            val currentAdjustInfo = adjustInfo
+            val currentPlannedDates = selectedCalendarDates.toList()
+            val overridesMap = overrides.toMap()
 
             val targetDate = if (yearMonth == YearMonth.from(today)) (selectedDate ?: today) else selectedDate
             if (targetDate == null) {
@@ -419,23 +565,33 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                 // 如果是今天且打卡记录是奇数条（有上班卡但没下班卡）
                 if (targetDate == today && sorted.size % 2 == 1) {
                     val difference = if (currentPlannedSetDate != null) {
-                        // 从设定计划的那天起，过去数据不参与计算
-                        val effectiveSetDate = maxOf(currentPlannedSetDate!!, yearMonth.atDay(1))
-                        val overridesMap = overrides.toMap()
-                        val workdaysUpToToday = countWorkdaysUpToDate(yearMonth, today, overridesMap)
-                        val workdaysBeforeSet = countWorkdaysUpToDate(yearMonth, effectiveSetDate.minusDays(1), overridesMap)
-                        val workdaysFromSet = workdaysUpToToday - workdaysBeforeSet
-                        val theoreticalHours = workdaysFromSet * currentPlannedDailyHours
-                        val zone = ZoneId.systemDefault()
-                        val startMillis = effectiveSetDate.atStartOfDay(zone).toInstant().toEpochMilli()
-                        val endMillis = today.atStartOfDay(zone).toInstant().toEpochMilli()
-                        val actualFromSet = calculateWorkedMillis(punches, startMillis, endMillis) / 3_600_000.0
-                        theoreticalHours - (actualFromSet + todayHours)
+                        val effectiveSetDate = maxOf(currentPlannedSetDate, yearMonth.atDay(1))
+                        if (today.isBefore(effectiveSetDate)) {
+                            // 计划从未来日期（如明天）才开始，今天不纳入该计划
+                            countWorkdaysUpToDate(yearMonth, today, overridesMap) * dailyHours - monthHours
+                        } else {
+                            val plannedDaysFromSet = countPlannedDaysInRange(
+                                start = effectiveSetDate,
+                                endInclusive = today,
+                                plannedDates = currentPlannedDates,
+                                overrides = overridesMap,
+                                punches = punches
+                            )
+                            val theoreticalFromSet = plannedDaysFromSet * currentPlannedDailyHours
+                            val baselineBeforeSet = calculatePlanBaselineHours(
+                                punches = punches,
+                                month = yearMonth,
+                                effectiveSetDate = effectiveSetDate,
+                                adjustInfo = currentAdjustInfo,
+                                savedBaselineHours = currentPlannedBaselineHours
+                            )
+                            val actualFromSetIncludingToday = (monthHours - baselineBeforeSet).coerceAtLeast(0.0)
+                            theoreticalFromSet - actualFromSetIncludingToday
+                        }
                     } else {
-                        // 默认 7.5：全部工作日 × 7.5 − 本月已打卡
-                        // monthHours 通过 calculateWorkedMillis 统计已成对的打卡，todayHours 已含在内
-                        val workdaysUpToToday = countWorkdaysUpToDate(yearMonth, today, overrides.toMap())
-                        workdaysUpToToday * DEFAULT_DAILY_HOURS - monthHours
+                        // 默认按每日标准工时：全部工作日 × dailyHours − 本月已打卡
+                        // monthHours 已融合 adjustInfo 与今日已完成成对打卡
+                        countWorkdaysUpToDate(yearMonth, today, overridesMap) * dailyHours - monthHours
                     }
 
                     // 只有当差值 >= 0 时才显示建议下班时间
@@ -454,7 +610,7 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                                 ZoneId.systemDefault()
                             )
                             val timeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss", locale)
-                            val plannedHours = if (currentPlannedSetDate != null) currentPlannedDailyHours else DEFAULT_DAILY_HOURS
+                            val plannedHours = if (currentPlannedSetDate != null) currentPlannedDailyHours else dailyHours
                             val plannedHoursLabel = String.format(locale, "%.1f", plannedHours)
                             displayLines.add(0, "建议下班：${suggestedTime.format(timeFormatter)}（${plannedHoursLabel}小时）")
                         } else {
@@ -502,39 +658,76 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
     Box(modifier = modifier.fillMaxSize()) {
         val contentModifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 16.dp)
-            .padding(bottom = fabHeight + fabPadding + gap)
             .pointerInput(Unit) {
-                detectHorizontalDragGestures(
-                    onDragEnd = {
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val pointerId = down.id
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    // 0 = 未锁定, 1 = 水平滑动(仅切换日期), 2 = 垂直滑动(仅切换功能模块), -1 = 已被子组件消费
+                    var lockedAxis = 0
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                        if (!change.pressed) break
+
+                        if (change.isConsumed) {
+                            lockedAxis = -1
+                            break
+                        }
+
+                        val delta = change.position - change.previousPosition
+                        totalDx += delta.x
+                        totalDy += delta.y
+
+                        if (lockedAxis == 0) {
+                            val absDx = kotlin.math.abs(totalDx)
+                            val absDy = kotlin.math.abs(totalDy)
+                            if (absDx > touchSlop || absDy > touchSlop) {
+                                lockedAxis = if (absDx >= absDy) 1 else 2
+                                change.consume()
+                            }
+                        } else if (lockedAxis == 1 || lockedAxis == 2) {
+                            change.consume()
+                        }
+                    }
+
+                    if (lockedAxis == 1) {
                         val threshold = 100f
                         val currentSelected = if (yearMonth == YearMonth.from(today)) (selectedDate ?: today) else selectedDate
                         if (currentSelected != null) {
-                            if (swipeOffsetX < -threshold) {
-                                // 左滑（向左拉动，手指往左移，偏移量为负） -> 前一天
+                            if (totalDx < -threshold) {
+                                // 左滑 -> 前一天
                                 val targetDate = currentSelected.minusDays(1)
                                 if (YearMonth.from(targetDate) == yearMonth) {
+                                    isVerticalSwipeTransition = false
                                     selectedDate = targetDate
                                 }
-                            } else if (swipeOffsetX > threshold) {
-                                // 右滑（向右拉动，手指往右移，偏移量为正） -> 后一天
+                            } else if (totalDx > threshold) {
+                                // 右滑 -> 后一天
                                 val targetDate = currentSelected.plusDays(1)
                                 if (YearMonth.from(targetDate) == yearMonth) {
+                                    isVerticalSwipeTransition = false
                                     selectedDate = targetDate
                                 }
                             }
                         }
-                        swipeOffsetX = 0f
-                    },
-                    onDragCancel = {
-                        swipeOffsetX = 0f
-                    },
-                    onHorizontalDrag = { change, dragAmount ->
-                        change.consume()
-                        swipeOffsetX += dragAmount
+                    } else if (lockedAxis == 2) {
+                        val threshold = 80f
+                        if (totalDy < -threshold) {
+                            // 上滑 -> 下一个功能模块（首尾循环）
+                            switchSecondCardPage(1)
+                        } else if (totalDy > threshold) {
+                            // 下滑 -> 上一个功能模块（首尾循环）
+                            switchSecondCardPage(-1)
+                        }
                     }
-                )
+                }
             }
+            .padding(horizontal = 16.dp, vertical = 16.dp)
+            .padding(bottom = fabHeight + fabPadding + gap)
 
         val calendarContent: @Composable ColumnScope.() -> Unit = {
             Row(
@@ -564,95 +757,28 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                             .size(24.dp)
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                IconButton(
+                    onClick = { showSettingsScreen = true },
+                    modifier = Modifier.size(36.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .combinedClickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = rememberRipple(bounded = true),
-                                onClick = { showScheduleDialog = true },
-                                onLongClick = {
-                                    val currentMonthCount = scheduleShiftMap.keys.count {
-                                        it.year == yearMonth.year && it.month == yearMonth.month
-                                    }
-                                    if (currentMonthCount == 0) {
-                                        Toast.makeText(context, "${yearMonth.monthValue}月暂无排班数据", Toast.LENGTH_SHORT).show()
-                                    } else {
-                                        showClearScheduleDialog = true
-                                    }
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DateRange,
-                            contentDescription = "本月排班",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { showSyncScreen = true },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "数据同步",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .combinedClickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = rememberRipple(bounded = true),
-                                onClick = {
-                                    adjustFormula = ""
-                                    adjustDate = LocalDate.now().minusDays(1)
-                                    adjustTime = LocalTime.MAX
-                                    showAdjustDialog = true
-                                },
-                                onLongClick = {
-                                    showResetAdjust = true
-                                }
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "修正工时",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        if (adjustInfo != null && adjustInfo?.month == yearMonth) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(top = 4.dp, end = 4.dp)
-                                    .size(6.dp)
-                                    .background(MaterialTheme.colorScheme.error, shape = CircleShape)
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "配置",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
             }
             Column(
-                modifier = if (isLandscape) {
+                modifier = (if (isLandscape) {
                     Modifier
                         .fillMaxWidth()
                         .weight(1f)
                 } else {
                     Modifier.fillMaxWidth()
+                }).pointerInput(Unit) {
+                    // 日历区域吸收纵向拖拽，避免在日历上滑动时误触下方功能模块切换
+                    detectVerticalDragGestures { change, _ -> change.consume() }
                 },
                 verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
@@ -715,6 +841,7 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                                 },
                                 onClick = {
                                     if (isCurrentMonth) {
+                                        isVerticalSwipeTransition = false
                                         selectedDate = date
                                     }
                                 },
@@ -776,7 +903,7 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                 }
             )
             AnimatedVisibility(
-                visible = hasTargetDatePunches,
+                visible = effectiveSecondCardPage != null,
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically(),
                 modifier = Modifier
@@ -785,204 +912,241 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                     .padding(bottom = gap)
             ) {
                 Surface(
-                    modifier = (if (isLandscape) {
+                    modifier = if (isLandscape) {
                         Modifier.fillMaxSize()
                     } else if (workSummaryHeightDp > 0.dp) {
                         Modifier.fillMaxWidth().height(workSummaryHeightDp)
                     } else {
                         Modifier.fillMaxWidth()
-                    }).pointerInput(Unit) {
-                        detectHorizontalDragGestures(
-                            onDragEnd = {
-                                val threshold = 100f
-                                val currentSelected = if (yearMonth == YearMonth.from(today)) (selectedDate ?: today) else selectedDate
-                                if (currentSelected != null) {
-                                    if (swipeOffsetX < -threshold) {
-                                        // 左滑（向左拉动，手指往左移，偏移量为负） -> 前一天
-                                        val targetDate = currentSelected.minusDays(1)
-                                        if (YearMonth.from(targetDate) == yearMonth) {
-                                            selectedDate = targetDate
-                                        }
-                                    } else if (swipeOffsetX > threshold) {
-                                        // 右滑（向右拉动，手指往右移，偏移量为正） -> 后一天
-                                        val targetDate = currentSelected.plusDays(1)
-                                        if (YearMonth.from(targetDate) == yearMonth) {
-                                            selectedDate = targetDate
-                                        }
-                                    }
-                                }
-                                swipeOffsetX = 0f
-                            },
-                            onDragCancel = {
-                                swipeOffsetX = 0f
-                            },
-                            onHorizontalDrag = { change, dragAmount ->
-                                change.consume()
-                                swipeOffsetX += dragAmount
-                            }
-                        )
                     },
                     shape = MaterialTheme.shapes.medium,
                     tonalElevation = 1.dp
                 ) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        punchDisplay?.let { text ->
-                            val lines = text.split("\n")
-                            val targetDate = if (yearMonth == YearMonth.from(today)) (selectedDate ?: today) else selectedDate
-                            val filteredPunches = if (targetDate != null) {
-                                punches.filter { ts -> timestampToLocalDate(ts) == targetDate }.sorted()
+                    val displayedPage = effectiveSecondCardPage ?: SecondCardPage.FEATURE_TWO
+                    AnimatedContent(
+                        targetState = displayedPage,
+                        transitionSpec = {
+                            if (isVerticalSwipeTransition) {
+                                if (verticalSlideDirection >= 0) {
+                                    (slideInVertically { height -> height } + fadeIn()) togetherWith
+                                        (slideOutVertically { height -> -height } + fadeOut())
+                                } else {
+                                    (slideInVertically { height -> -height } + fadeIn()) togetherWith
+                                        (slideOutVertically { height -> height } + fadeOut())
+                                }
                             } else {
-                                emptyList()
+                                fadeIn(tween(180)) togetherWith fadeOut(tween(180))
                             }
-
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalArrangement = Arrangement.spacedBy(1.dp)
-                            ) {
-                                items(
-                                    items = lines.mapIndexed { idx, line -> line to idx },
-                                    key = { (line, idx) ->
-                                        val isPunchLine = line.matches(Regex("^\\d+\\. (上班|下班)：.*"))
-                                        val punchIndex = if (isPunchLine) {
-                                            line.substringBefore(".").toIntOrNull()?.minus(1)
-                                        } else null
-                                        if (punchIndex != null && punchIndex in filteredPunches.indices) {
-                                            filteredPunches[punchIndex]
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        label = "secondCardContent"
+                    ) { page ->
+                        when (page) {
+                            SecondCardPage.PUNCH_RECORDS -> {
+                                val targetDate = if (yearMonth == YearMonth.from(today)) (selectedDate ?: today) else selectedDate
+                                val punchListState = rememberLazyListState()
+                                LaunchedEffect(targetDate) {
+                                    punchListState.scrollToItem(0)
+                                }
+                                val isPunchListScrollable by remember {
+                                    derivedStateOf {
+                                        punchListState.canScrollForward || punchListState.canScrollBackward
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .scrollableCardBoundarySwitch(
+                                            listState = punchListState,
+                                            onSwitchPage = switchSecondCardPage
+                                        )
+                                ) {
+                                    punchDisplay?.let { text ->
+                                        val lines = text.split("\n")
+                                        val filteredPunches = if (targetDate != null) {
+                                            punches.filter { ts -> timestampToLocalDate(ts) == targetDate }.sorted()
                                         } else {
-                                            line
+                                            emptyList()
                                         }
-                                    }
-                                ) { (line, idx) ->
-                                    var visibleState by remember(targetDate) { mutableStateOf(false) }
-                                    LaunchedEffect(targetDate) {
-                                        delay(idx * 40L)
-                                        visibleState = true
-                                    }
 
-                                    val itemAlpha by animateFloatAsState(
-                                        targetValue = if (visibleState) 1f else 0f,
-                                        animationSpec = tween(durationMillis = 250, easing = LinearOutSlowInEasing)
-                                    )
-
-                                    val itemOffsetY by animateDpAsState(
-                                        targetValue = if (visibleState) 0.dp else 10.dp,
-                                        animationSpec = tween(durationMillis = 250, easing = LinearOutSlowInEasing)
-                                    )
-
-                                    // 判断是否是打卡记录行（格式：1. 上班：HH:mm:ss 或 2. 下班：HH:mm:ss）
-                                    val isPunchLine = line.matches(Regex("^\\d+\\. (上班|下班)：.*"))
-                                    val punchIndex = if (isPunchLine) {
-                                        line.substringBefore(".").toIntOrNull()?.minus(1)
-                                    } else null
-
-                                    val annotatedString = androidx.compose.ui.text.buildAnnotatedString {
-                                        // 红色显示：建议下班时间 或 工时差提醒
-                                        if (line.startsWith("建议下班：") || line.contains("小时,请注意打卡时间")) {
-                                            withStyle(style = androidx.compose.ui.text.SpanStyle(color = MaterialTheme.colorScheme.error)) {
-                                                append(line)
-                                            }
-                                        } else {
-                                            withStyle(style = androidx.compose.ui.text.SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
-                                                append(line)
-                                            }
-                                        }
-                                    }
-
-                                    val isClickable = isPunchLine && punchIndex != null && punchIndex in filteredPunches.indices && targetDate != null && !targetDate.isAfter(today)
-
-                                    if (isClickable) {
-                                        Text(
-                                            text = annotatedString,
-                                            style = MaterialTheme.typography.bodyMedium,
+                                        LazyColumn(
+                                            state = punchListState,
+                                            userScrollEnabled = isPunchListScrollable,
                                             modifier = Modifier
-                                                .animateItemPlacement()
-                                                .alpha(itemAlpha)
-                                                .offset(y = itemOffsetY)
-                                                .combinedClickable(
-                                                    onClick = {
-                                                        val currentTimestamp = filteredPunches[punchIndex!!]
-                                                        val currentDateTime = LocalDateTime.ofInstant(
-                                                            Instant.ofEpochMilli(currentTimestamp),
-                                                            ZoneId.systemDefault()
-                                                        )
-                                                        val currentTime = currentDateTime.toLocalTime()
-
-                                                        fun showPicker(initialHour: Int, initialMinute: Int) {
-                                                            TimePickerDialog(
-                                                                context,
-                                                                { _, hour, minute ->
-                                                                    val newTime = LocalTime.of(hour, minute)
-                                                                    val newDateTime = LocalDateTime.of(targetDate!!, newTime)
-                                                                    val newTimestamp = newDateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-
-                                                                    val validationError = validatePunchTime(
-                                                                        targetDate = targetDate!!,
-                                                                        editingIndex = punchIndex!!,
-                                                                        newTimestamp = newTimestamp,
-                                                                        allPunches = filteredPunches,
-                                                                        context = context
-                                                                    )
-
-                                                                    if (validationError != null) {
-                                                                        Toast.makeText(context, validationError, Toast.LENGTH_SHORT).show()
-                                                                        showPicker(hour, minute)
-                                                                    } else {
-                                                                        val oldTimestamp = filteredPunches[punchIndex!!]
-                                                                        val indexInPunches = punches.indexOf(oldTimestamp)
-                                                                        if (indexInPunches != -1) {
-                                                                            punches[indexInPunches] = newTimestamp
-                                                                            punches.sortByDescending { it }
-                                                                            scope.launch { savePunches(context, punches) }
-                                                                        }
-                                                                    }
-                                                                },
-                                                                initialHour,
-                                                                initialMinute,
-                                                                true
-                                                            ).show()
-                                                        }
-
-                                                        showPicker(currentTime.hour, currentTime.minute)
-                                                    },
-                                                    onLongClick = {
-                                                        deleteTargetTimestamp = filteredPunches[punchIndex!!]
-                                                        showDeletePunchDialog = true
+                                                .fillMaxSize()
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                                        ) {
+                                            items(
+                                                items = lines.mapIndexed { idx, line -> line to idx },
+                                                key = { (line, _) ->
+                                                    val isPunchLine = line.matches(Regex("^\\d+\\. (上班|下班)：.*"))
+                                                    val punchIndex = if (isPunchLine) {
+                                                        line.substringBefore(".").toIntOrNull()?.minus(1)
+                                                    } else null
+                                                    if (punchIndex != null && punchIndex in filteredPunches.indices) {
+                                                        filteredPunches[punchIndex]
+                                                    } else {
+                                                        line
                                                     }
+                                                }
+                                            ) { (line, idx) ->
+                                                var visibleState by remember(targetDate) { mutableStateOf(false) }
+                                                LaunchedEffect(targetDate) {
+                                                    delay(idx * 40L)
+                                                    visibleState = true
+                                                }
+
+                                                val itemAlpha by animateFloatAsState(
+                                                    targetValue = if (visibleState) 1f else 0f,
+                                                    animationSpec = tween(durationMillis = 250, easing = LinearOutSlowInEasing)
                                                 )
-                                        )
-                                    } else {
-                                        Text(
-                                            text = annotatedString,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            modifier = Modifier
-                                                .animateItemPlacement()
-                                                .alpha(itemAlpha)
-                                                .offset(y = itemOffsetY)
-                                        )
+
+                                                val itemOffsetY by animateDpAsState(
+                                                    targetValue = if (visibleState) 0.dp else 10.dp,
+                                                    animationSpec = tween(durationMillis = 250, easing = LinearOutSlowInEasing)
+                                                )
+
+                                                // 判断是否是打卡记录行（格式：1. 上班：HH:mm:ss 或 2. 下班：HH:mm:ss）
+                                                val isPunchLine = line.matches(Regex("^\\d+\\. (上班|下班)：.*"))
+                                                val punchIndex = if (isPunchLine) {
+                                                    line.substringBefore(".").toIntOrNull()?.minus(1)
+                                                } else null
+
+                                                val annotatedString = androidx.compose.ui.text.buildAnnotatedString {
+                                                    // 红色显示：建议下班时间 或 工时差提醒
+                                                    if (line.startsWith("建议下班：") || line.contains("小时,请注意打卡时间")) {
+                                                        withStyle(style = androidx.compose.ui.text.SpanStyle(color = MaterialTheme.colorScheme.error)) {
+                                                            append(line)
+                                                        }
+                                                    } else {
+                                                        withStyle(style = androidx.compose.ui.text.SpanStyle(color = MaterialTheme.colorScheme.onSurfaceVariant)) {
+                                                            append(line)
+                                                        }
+                                                    }
+                                                }
+
+                                                val isClickable = isPunchLine && punchIndex != null && punchIndex in filteredPunches.indices && targetDate != null && !targetDate.isAfter(today)
+
+                                                if (isClickable) {
+                                                    Text(
+                                                        text = annotatedString,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        modifier = Modifier
+                                                            .animateItemPlacement()
+                                                            .alpha(itemAlpha)
+                                                            .offset(y = itemOffsetY)
+                                                            .combinedClickable(
+                                                                onClick = {
+                                                                    val currentTimestamp = filteredPunches[punchIndex!!]
+                                                                    val currentDateTime = LocalDateTime.ofInstant(
+                                                                        Instant.ofEpochMilli(currentTimestamp),
+                                                                        ZoneId.systemDefault()
+                                                                    )
+                                                                    val currentTime = currentDateTime.toLocalTime()
+
+                                                                    fun showPicker(initialHour: Int, initialMinute: Int) {
+                                                                        TimePickerDialog(
+                                                                            context,
+                                                                            { _, hour, minute ->
+                                                                                val newTime = LocalTime.of(hour, minute)
+                                                                                val newDateTime = LocalDateTime.of(targetDate!!, newTime)
+                                                                                val newTimestamp = newDateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+                                                                                val validationError = validatePunchTime(
+                                                                                    targetDate = targetDate!!,
+                                                                                    editingIndex = punchIndex!!,
+                                                                                    newTimestamp = newTimestamp,
+                                                                                    allPunches = filteredPunches,
+                                                                                    context = context
+                                                                                )
+
+                                                                                if (validationError != null) {
+                                                                                    Toast.makeText(context, validationError, Toast.LENGTH_SHORT).show()
+                                                                                    showPicker(hour, minute)
+                                                                                } else {
+                                                                                    val oldTimestamp = filteredPunches[punchIndex!!]
+                                                                                    val indexInPunches = punches.indexOf(oldTimestamp)
+                                                                                    if (indexInPunches != -1) {
+                                                                                        punches[indexInPunches] = newTimestamp
+                                                                                        punches.sortByDescending { it }
+                                                                                        scope.launch { savePunches(context, punches) }
+                                                                                    }
+                                                                                }
+                                                                            },
+                                                                            initialHour,
+                                                                            initialMinute,
+                                                                            true
+                                                                        ).show()
+                                                                    }
+
+                                                                    showPicker(currentTime.hour, currentTime.minute)
+                                                                },
+                                                                onLongClick = {
+                                                                    deleteTargetTimestamp = filteredPunches[punchIndex!!]
+                                                                    showDeletePunchDialog = true
+                                                                }
+                                                            )
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = annotatedString,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        modifier = Modifier
+                                                            .animateItemPlacement()
+                                                            .alpha(itemAlpha)
+                                                            .offset(y = itemOffsetY)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (targetDate != null && punches.count { timestampToLocalDate(it) == targetDate } > 1) {
+                                        IconButton(
+                                            onClick = { isSortDescending = !isSortDescending },
+                                            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
+                                        ) {
+                                            val rotation by animateFloatAsState(targetValue = if (isSortDescending) 0f else 180f)
+                                            Icon(
+                                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                                contentDescription = "Sort records",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.rotate(rotation)
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
-                        val targetDateForSort = if (yearMonth == YearMonth.from(today)) (selectedDate ?: today) else selectedDate
-                        if (targetDateForSort != null && punches.count { timestampToLocalDate(it) == targetDateForSort } > 1) {
-                            IconButton(
-                                onClick = { isSortDescending = !isSortDescending },
-                                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
-                            ) {
-                                val rotation by animateFloatAsState(targetValue = if (isSortDescending) 0f else 180f)
-                                Icon(
-                                    imageVector = Icons.Filled.KeyboardArrowDown,
-                                    contentDescription = "Sort records",
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.rotate(rotation)
-                                )
+
+                            SecondCardPage.FEATURE_TWO -> {
+                                val targetDate = if (yearMonth == YearMonth.from(today)) (selectedDate ?: today) else selectedDate
+                                val dailyRecipe = if (targetDate != null) recipeMap[targetDate] else null
+                                if (targetDate != null && dailyRecipe != null && !dailyRecipe.isEmpty()) {
+                                    RecipeCardContent(
+                                        date = targetDate,
+                                        today = today,
+                                        recipe = dailyRecipe,
+                                        onSwitchPage = switchSecondCardPage
+                                    )
+                                }
+                            }
+
+                            SecondCardPage.FEATURE_THREE -> {
+                                val currentCountdown = countdownInfo
+                                if (currentCountdown != null) {
+                                    CountdownCardContent(
+                                        info = currentCountdown,
+                                        today = today,
+                                        locale = locale,
+                                        dateFormatter = dateFormatter,
+                                        isCompactHeight = !isLandscape && workSummaryHeightDp > 0.dp && workSummaryHeightDp < 90.dp
+                                    )
+                                }
                             }
                         }
                     }
+                }
             }
-        }
         }
 
         if (isLandscape) {
@@ -1048,6 +1212,11 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                     punches.add(0, now)
                     lastPunchMillis = now
                     cooldownSeconds = 10
+                    if (effectiveSecondCardPage != SecondCardPage.PUNCH_RECORDS) {
+                        verticalSlideDirection = -1
+                        isVerticalSwipeTransition = true
+                    }
+                    preferredSecondCardPage = SecondCardPage.PUNCH_RECORDS
                     scope.launch {
                         savePunches(context, punches)
                     }
@@ -1116,6 +1285,11 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                                 } else {
                                     punches.add(0, timestamp)
                                     punches.sortByDescending { it }
+                                    if (effectiveSecondCardPage != SecondCardPage.PUNCH_RECORDS) {
+                                        verticalSlideDirection = -1
+                                        isVerticalSwipeTransition = true
+                                    }
+                                    preferredSecondCardPage = SecondCardPage.PUNCH_RECORDS
                                     scope.launch { savePunches(context, punches) }
                                 }
                             },
@@ -1147,6 +1321,147 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
         )
     }
 
+    if (showSettingsScreen) {
+        val recipeSubtitle = if (recipeMap.isNotEmpty()) {
+            val minD = recipeMap.keys.minOrNull()!!
+            val maxD = recipeMap.keys.maxOrNull()!!
+            "已导入 ${minD.monthValue}/${minD.dayOfMonth} - ${maxD.monthValue}/${maxD.dayOfMonth}（共${recipeMap.size}天 · 长按清空）"
+        } else {
+            "未导入"
+        }
+
+        val countdownSubtitle = countdownInfo?.let { info ->
+            val diff = ChronoUnit.DAYS.between(today, info.date)
+            val dateShort = "${info.date.monthValue}/${info.date.dayOfMonth}"
+            when {
+                diff > 0L -> "${info.title} · 还有 ${diff} 天（$dateShort）"
+                diff == 0L -> "${info.title} · 就是今天（$dateShort）"
+                else -> "${info.title} · 已过 ${kotlin.math.abs(diff)} 天（$dateShort）"
+            }
+        } ?: "未设置"
+
+        val hoursFormatted = formatHoursInput(dailyHours, locale)
+        val dailyHoursSubtitle = if (kotlin.math.abs(dailyHours - DEFAULT_DAILY_HOURS) < 1e-4) {
+            "当前 $hoursFormatted 小时（默认）"
+        } else {
+            "当前 $hoursFormatted 小时（自定义）"
+        }
+
+        val currentMonthShifts = scheduleShiftMap.filter { (d, _) ->
+            d.year == yearMonth.year && d.month == yearMonth.month
+        }
+        val scheduleSubtitle = if (currentMonthShifts.isNotEmpty()) {
+            val dayCount = currentMonthShifts.values.count { it == "DAY" }
+            val nightCount = currentMonthShifts.values.count { it == "NIGHT" }
+            val userPrefix = if (defaultScheduleUser.isNotBlank()) "${defaultScheduleUser} · " else ""
+            "${userPrefix}${yearMonth.monthValue}月 白班${dayCount}天 / 夜班${nightCount}天（长按清空）"
+        } else {
+            "${yearMonth.monthValue}月未排班"
+        }
+
+        val currentAdjust = adjustInfo?.takeIf { it.month == yearMonth }
+        val adjustSubtitle = if (currentAdjust != null) {
+            val adjDt = LocalDateTime.ofInstant(
+                Instant.ofEpochMilli(currentAdjust.endMillis),
+                ZoneId.systemDefault()
+            )
+            val isEndDay = adjDt.hour == 23 && adjDt.minute == 59
+            val timePart = if (isEndDay) {
+                "${adjDt.monthValue}/${adjDt.dayOfMonth}"
+            } else {
+                "${adjDt.monthValue}/${adjDt.dayOfMonth} ${String.format(locale, "%02d:%02d", adjDt.hour, adjDt.minute)}"
+            }
+            "已修正：截止 $timePart 共 ${String.format(locale, "%.1f", currentAdjust.hours)}h（长按复位）"
+        } else {
+            "${yearMonth.monthValue}月未设置基准修正"
+        }
+
+        SettingsScreen(
+            onDismissRequest = { showSettingsScreen = false },
+            recipeSubtitle = recipeSubtitle,
+            onImportRecipeClick = {
+                try {
+                    recipeFilePickerLauncher.launch(arrayOf("*/*"))
+                } catch (e: Exception) {
+                    Toast.makeText(context, "无法打开文件选择器: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
+            },
+            onImportRecipeLongClick = {
+                if (recipeMap.isEmpty()) {
+                    Toast.makeText(context, "暂无已导入的菜谱数据", Toast.LENGTH_SHORT).show()
+                } else {
+                    showClearRecipeDialog = true
+                }
+            },
+            countdownSubtitle = countdownSubtitle,
+            onSetCountdownClick = {
+                countdownTitleInput = countdownInfo?.title ?: ""
+                countdownDateInput = countdownInfo?.date ?: today
+                showCountdownDialog = true
+            },
+            dailyHoursSubtitle = dailyHoursSubtitle,
+            onSetDailyHoursClick = {
+                standardDailyHoursInput = hoursFormatted
+                showStandardDailyHoursDialog = true
+            },
+            scheduleSubtitle = scheduleSubtitle,
+            onScheduleClick = {
+                showScheduleDialog = true
+            },
+            onScheduleLongClick = {
+                if (currentMonthShifts.isEmpty()) {
+                    Toast.makeText(context, "${yearMonth.monthValue}月暂无排班数据", Toast.LENGTH_SHORT).show()
+                } else {
+                    showClearScheduleDialog = true
+                }
+            },
+            syncSubtitle = "局域网设备间备份与恢复",
+            onSyncClick = {
+                showSyncScreen = true
+            },
+            adjustSubtitle = adjustSubtitle,
+            hasActiveAdjust = currentAdjust != null,
+            onAdjustClick = {
+                adjustFormula = ""
+                adjustDate = LocalDate.now().minusDays(1)
+                adjustTime = LocalTime.MAX
+                showAdjustDialog = true
+            },
+            onAdjustLongClick = {
+                if (currentAdjust == null) {
+                    Toast.makeText(context, "${yearMonth.monthValue}月暂未设置基准修正", Toast.LENGTH_SHORT).show()
+                } else {
+                    showResetAdjust = true
+                }
+            }
+        )
+    }
+
+    if (showClearRecipeDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearRecipeDialog = false },
+            title = { Text("清空菜谱数据") },
+            text = { Text("是否清空当前已导入的全部菜谱数据（共 ${recipeMap.size} 天）？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        recipeMap.clear()
+                        saveRecipes(context, emptyMap())
+                        showClearRecipeDialog = false
+                        Toast.makeText(context, "已清空菜谱数据", Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("确定", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearRecipeDialog = false }) {
+                    Text("取消")
+                }
+            }
+        )
+    }
+
     if (showSyncScreen) {
         LanSyncScreen(
             onDismissRequest = { showSyncScreen = false },
@@ -1158,13 +1473,144 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                 dailyHours = loadDailyHours(context)
                 plannedDailyHours = loadPlannedDailyHours(context)
                 plannedSetDate = loadPlannedSetDate(context)
+                plannedBaselineHours = loadPlannedBaselineHours(context)
                 adjustInfo = loadAdjustInfo(context)
                 punchMode = getPunchMode(context)
                 selectedCalendarDates.clear()
-                selectedCalendarDates.addAll(loadSelectedCalendarDates(context).filter { !it.isBefore(today) })
+                selectedCalendarDates.addAll(loadSelectedCalendarDates(context).filter { YearMonth.from(it) == yearMonth })
                 scheduleShiftMap.clear()
                 scheduleShiftMap.putAll(loadScheduleShifts(context))
                 defaultScheduleUser = loadScheduleDefaultUser(context)
+                countdownInfo = loadCountdownInfo(context)
+                recipeMap.clear()
+                recipeMap.putAll(loadRecipes(context))
+            }
+        )
+    }
+
+    if (showCountdownDialog) {
+        AlertDialog(
+            onDismissRequest = { showCountdownDialog = false },
+            title = { Text("设置倒数日") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = countdownTitleInput,
+                        onValueChange = { countdownTitleInput = it },
+                        label = { Text("标题") },
+                        placeholder = { Text("请输入倒数日标题") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        singleLine = true
+                    )
+                    Button(
+                        onClick = {
+                            val initial = countdownDateInput
+                            DatePickerDialog(
+                                context,
+                                { _, y, m, d ->
+                                    countdownDateInput = LocalDate.of(y, m + 1, d)
+                                },
+                                initial.year,
+                                initial.monthValue - 1,
+                                initial.dayOfMonth
+                            ).show()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(56.dp)
+                    ) {
+                        Text("目标日期：${countdownDateInput.format(dateFormatter)}")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmedTitle = countdownTitleInput.trim()
+                        if (trimmedTitle.isEmpty()) {
+                            Toast.makeText(context, "请输入倒数日标题", Toast.LENGTH_SHORT).show()
+                            return@TextButton
+                        }
+                        val info = CountdownInfo(title = trimmedTitle, date = countdownDateInput)
+                        countdownInfo = info
+                        saveCountdownInfo(context, info)
+                        isVerticalSwipeTransition = false
+                        preferredSecondCardPage = SecondCardPage.FEATURE_THREE
+                        showCountdownDialog = false
+                        Toast.makeText(context, "倒数日已保存", Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("确定")
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (countdownInfo != null) {
+                        TextButton(
+                            onClick = {
+                                countdownInfo = null
+                                saveCountdownInfo(context, null)
+                                showCountdownDialog = false
+                                Toast.makeText(context, "已清除倒数日", Toast.LENGTH_SHORT).show()
+                            }
+                        ) {
+                            Text("清除", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    TextButton(onClick = { showCountdownDialog = false }) {
+                        Text("取消")
+                    }
+                }
+            }
+        )
+    }
+
+    if (showStandardDailyHoursDialog) {
+        val parsedHours = standardDailyHoursInput.toDoubleOrNull()
+        val isHoursError = parsedHours == null || parsedHours <= 0.0 || parsedHours > 24.0
+        AlertDialog(
+            onDismissRequest = { showStandardDailyHoursDialog = false },
+            title = { Text("设置每日工时") },
+            text = {
+                OutlinedTextField(
+                    value = standardDailyHoursInput,
+                    onValueChange = { standardDailyHoursInput = it },
+                    isError = isHoursError,
+                    label = { Text("每日工时(小时)") },
+                    placeholder = { Text("默认 7.5 小时") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val value = standardDailyHoursInput.toDoubleOrNull()
+                        if (value == null || value <= 0.0 || value > 24.0) {
+                            Toast.makeText(context, "请输入有效的工时（0~24小时）", Toast.LENGTH_SHORT).show()
+                            return@TextButton
+                        }
+                        dailyHours = value
+                        saveDailyHours(context, value)
+                        if (plannedSetDate == null) {
+                            plannedDailyHours = value
+                            savePlannedDailyHours(context, value)
+                        }
+                        showStandardDailyHoursDialog = false
+                        Toast.makeText(context, "每日工时已设置为 ${formatHoursInput(value, locale)} 小时", Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("确定")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showStandardDailyHoursDialog = false }) {
+                    Text("取消")
+                }
             }
         )
     }
@@ -1352,6 +1798,11 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                         }
                         punches.addAll(newTimestamps)
                         punches.sortByDescending { it }
+                        if (effectiveSecondCardPage != SecondCardPage.PUNCH_RECORDS) {
+                            verticalSlideDirection = -1
+                            isVerticalSwipeTransition = true
+                        }
+                        preferredSecondCardPage = SecondCardPage.PUNCH_RECORDS
                         scope.launch { savePunches(context, punches) }
                         showFullDayMakeupDialog = false
                         Toast.makeText(context, "补打卡成功", Toast.LENGTH_SHORT).show()
@@ -1480,21 +1931,7 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                     if (plannedSetDate != null) {
                         val setDateStartMillis = plannedSetDate!!.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
                         if (info.endMillis > setDateStartMillis) {
-                            val remainingHoursForPrefill = totalWorkHours - monthHours
-                            val includesToday = today in selectedCalendarDates
-                            val totalNeeded = if (includesToday) {
-                                todayHours + kotlin.math.max(0.0, remainingHoursForPrefill)
-                            } else {
-                                kotlin.math.max(0.0, remainingHoursForPrefill)
-                            }
-                            val daysFromPlan = if (plannedDailyHours > 0) {
-                                kotlin.math.ceil(totalNeeded / plannedDailyHours).toInt()
-                            } else {
-                                0
-                            }
-                            dailyHoursInput = daysFromPlan.toString()
-                            plannedDailyHoursInput = String.format(locale, "%.1f", plannedDailyHours)
-                            showDailyHoursDialog = true
+                            openPlanDialogWithAdjust(info)
                         }
                     }
                 }) {
@@ -1533,16 +1970,21 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
     }
 
     if (showResetPlannedDialog) {
+        val resetHoursLabel = formatHoursInput(dailyHours, locale)
         AlertDialog(
             onDismissRequest = { showResetPlannedDialog = false },
             title = { Text("重置计划每日工时") },
-            text = { Text("是否将计划每日工时重置为${DEFAULT_PLANNED_DAILY_HOURS}小时？") },
+            text = { Text("是否将计划每日工时重置为${resetHoursLabel}小时？") },
             confirmButton = {
                 TextButton(onClick = {
-                    plannedDailyHours = DEFAULT_PLANNED_DAILY_HOURS
+                    plannedDailyHours = dailyHours
                     plannedSetDate = null
-                    savePlannedDailyHours(context, DEFAULT_PLANNED_DAILY_HOURS)
+                    plannedBaselineHours = null
+                    selectedCalendarDates.clear()
+                    savePlannedDailyHours(context, dailyHours)
                     clearPlannedSetDate(context)
+                    savePlannedBaselineHours(context, null)
+                    saveSelectedCalendarDates(context, emptyList())
                     showResetPlannedDialog = false
                 }) {
                     Text("确定")
@@ -1786,9 +2228,9 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
         val todayPunches by remember { derivedStateOf { punches.filter { timestampToLocalDate(it) == today } } }
         val isTodayPunchesOdd by remember { derivedStateOf { todayPunches.size % 2 != 0 } }
         LaunchedEffect(isTodayPunchesOdd) {
-            selectedCalendarDates.removeAll { it.isBefore(today) }
-            if (isTodayPunchesOdd && today !in selectedCalendarDates) {
-                selectedCalendarDates.add(today)
+            draftCalendarDates.removeAll { it.isBefore(today) || YearMonth.from(it) != yearMonth }
+            if (isTodayPunchesOdd && YearMonth.from(today) == yearMonth && today !in draftCalendarDates) {
+                draftCalendarDates.add(today)
             }
         }
 
@@ -1812,7 +2254,7 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             week.forEach { date ->
                                 val isPast = date.isBefore(today)
-                                val isSelected = date in selectedCalendarDates
+                                val isSelected = !isPast && date.month == yearMonth.month && date in draftCalendarDates
                                 val isWorkday = date.month == yearMonth.month && (overrides[date] ?: isDefaultWorkday(date))
                                 val restricted = date.month != yearMonth.month || isPast
                                 val bgColor = when {
@@ -1837,9 +2279,9 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                                                     return@clickable
                                                 }
                                                 if (isSelected) {
-                                                    selectedCalendarDates.remove(date)
+                                                    draftCalendarDates.remove(date)
                                                 } else {
-                                                    selectedCalendarDates.add(date)
+                                                    draftCalendarDates.add(date)
                                                 }
                                             }
                                         } else Modifier),
@@ -1859,25 +2301,25 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val days = selectedCalendarDates.size
+                    val days = draftCalendarDates.size
                     dailyHoursInput = days.toString()
                     if (days > 0) {
                         val remainingH = totalWorkHours - monthHours
-                        val includesToday = today in selectedCalendarDates
+                        val effectiveTodayH = calculateEffectiveTodayHours(punches, today, yearMonth, adjustInfo)
+                        val includesToday = today in draftCalendarDates
                         val raw = if (includesToday) {
-                            (todayHours + kotlin.math.max(0.0, remainingH)) / days
+                            (effectiveTodayH + kotlin.math.max(0.0, remainingH)) / days
                         } else {
                             kotlin.math.max(0.0, remainingH) / days
                         }
                         val ceiled = kotlin.math.ceil(raw * 10) / 10
-                        plannedDailyHoursInput = String.format(locale, "%.1f", ceiled)
-                    }
-                    scope.launch {
-                        saveSelectedCalendarDates(context, selectedCalendarDates.toList())
+                        if (ceiled > 0.0) {
+                            plannedDailyHoursInput = String.format(locale, "%.1f", ceiled)
+                        }
                     }
                     showCalendarSelectDialog = false
                 }) {
-                    Text("确定(${selectedCalendarDates.size}天)")
+                    Text("确定(${draftCalendarDates.size}天)")
                 }
             },
             dismissButton = {
@@ -1890,8 +2332,10 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
 
     if (showDailyHoursDialog) {
         val remainingHours = totalWorkHours - monthHours
+        val effectiveTodayH = calculateEffectiveTodayHours(punches, today, yearMonth, adjustInfo)
         val daysUntilEndOfMonth = yearMonth.atEndOfMonth().dayOfMonth - today.dayOfMonth + 1
         val todayIsWorkday = today.month == yearMonth.month && (overrides[today] ?: isDefaultWorkday(today))
+        val isTodayOdd = punches.count { timestampToLocalDate(it) == today } % 2 != 0
         val remainingWorkdays = workdayCount - workdaysUpToToday + if (todayIsWorkday) 1 else 0
         val remainingHoursLabel = remember(locale, remainingHours) { String.format(locale, "%.1f", kotlin.math.max(0.0, remainingHours)) }
 
@@ -1917,9 +2361,14 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                             dailyHoursInput = input
                             val parsed = input.toDoubleOrNull()
                             if (parsed != null && parsed > 0) {
-                                val includesToday = today in selectedCalendarDates
+                                val parsedDaysInt = kotlin.math.ceil(parsed).toInt()
+                                val includesToday = if (draftCalendarDates.isNotEmpty() && draftCalendarDates.size == parsedDaysInt) {
+                                    today in draftCalendarDates
+                                } else {
+                                    todayIsWorkday || isTodayOdd
+                                }
                                 val raw = if (includesToday) {
-                                    (todayHours + kotlin.math.max(0.0, remainingHours)) / parsed
+                                    (effectiveTodayH + kotlin.math.max(0.0, remainingHours)) / parsed
                                 } else {
                                     kotlin.math.max(0.0, remainingHours) / parsed
                                 }
@@ -1932,9 +2381,7 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                         placeholder = { Text("还需打卡的剩余天数") },
                         trailingIcon = {
                             IconButton(onClick = {
-                                val todayPunches = punches.filter { timestampToLocalDate(it) == today }
-                                val isTodayPunchesOdd = todayPunches.size % 2 != 0
-                                val wasEmpty = selectedCalendarDates.isEmpty()
+                                val wasEmpty = draftCalendarDates.isEmpty()
                                 if (wasEmpty) {
                                     val targetDays = dailyHoursInput.toIntOrNull() ?: 0
                                     if (targetDays > 0) {
@@ -1943,7 +2390,7 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                                         // 优先选工作日（限当月）
                                         while (remaining > 0 && cursor.month == yearMonth.month) {
                                             if (overrides[cursor] ?: isDefaultWorkday(cursor)) {
-                                                selectedCalendarDates.add(cursor)
+                                                draftCalendarDates.add(cursor)
                                                 remaining--
                                             }
                                             cursor = cursor.plusDays(1)
@@ -1951,16 +2398,16 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                                         // 如果不够，补休息日（限当月）
                                         cursor = today
                                         while (remaining > 0 && cursor.month == yearMonth.month) {
-                                            if (cursor !in selectedCalendarDates) {
-                                                selectedCalendarDates.add(cursor)
+                                            if (cursor !in draftCalendarDates) {
+                                                draftCalendarDates.add(cursor)
                                                 remaining--
                                             }
                                             cursor = cursor.plusDays(1)
                                         }
                                     }
                                 }
-                                if (isTodayPunchesOdd && today !in selectedCalendarDates) {
-                                    selectedCalendarDates.add(today)
+                                if (isTodayOdd && YearMonth.from(today) == yearMonth && today !in draftCalendarDates) {
+                                    draftCalendarDates.add(today)
                                 }
                                 showCalendarSelectDialog = true
                             }) {
@@ -1978,9 +2425,13 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                             plannedDailyHoursInput = input
                             val parsed = input.toDoubleOrNull()
                             if (parsed != null && parsed > 0) {
-                                val includesToday = today in selectedCalendarDates
+                                val includesToday = if (draftCalendarDates.isNotEmpty()) {
+                                    today in draftCalendarDates
+                                } else {
+                                    todayIsWorkday || isTodayOdd
+                                }
                                 val totalNeeded = if (includesToday) {
-                                    todayHours + kotlin.math.max(0.0, remainingHours)
+                                    effectiveTodayH + kotlin.math.max(0.0, remainingHours)
                                 } else {
                                     kotlin.math.max(0.0, remainingHours)
                                 }
@@ -2005,13 +2456,37 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                         if (plannedValue == null || plannedValue <= 0 || plannedValue >= 24) {
                             return@TextButton
                         }
-                        val targetSetDate = selectedCalendarDates.minOrNull() ?: today
-                        if (plannedValue != plannedDailyHours || plannedSetDate != targetSetDate) {
-                            plannedDailyHours = plannedValue
-                            savePlannedDailyHours(context, plannedValue)
-                            plannedSetDate = targetSetDate
-                            savePlannedSetDate(context, targetSetDate)
+                        val daysInt = dailyHoursInput.toDoubleOrNull()?.let { kotlin.math.ceil(it).toInt() } ?: 0
+                        val useCustomDates = draftCalendarDates.isNotEmpty() && draftCalendarDates.size == daysInt
+                        val includesToday = if (useCustomDates) {
+                            today in draftCalendarDates
+                        } else {
+                            todayIsWorkday || isTodayOdd
                         }
+                        val targetSetDate = when {
+                            useCustomDates -> draftCalendarDates.minOrNull() ?: today
+                            includesToday -> today
+                            else -> today.plusDays(1)
+                        }
+                        val baseline = if (targetSetDate == today) {
+                            (monthHours - effectiveTodayH).coerceAtLeast(0.0)
+                        } else {
+                            monthHours.coerceAtLeast(0.0)
+                        }
+
+                        plannedDailyHours = plannedValue
+                        savePlannedDailyHours(context, plannedValue)
+                        plannedSetDate = targetSetDate
+                        savePlannedSetDate(context, targetSetDate)
+                        plannedBaselineHours = baseline
+                        savePlannedBaselineHours(context, baseline)
+
+                        selectedCalendarDates.clear()
+                        if (useCustomDates) {
+                            selectedCalendarDates.addAll(draftCalendarDates.sorted())
+                        }
+                        saveSelectedCalendarDates(context, selectedCalendarDates.toList())
+
                         showDailyHoursDialog = false
                     },
                     enabled = isValid
@@ -2950,9 +3425,18 @@ private const val PREF_PUNCHES = "punches"
 private const val PREF_DAILY_HOURS = "daily_hours"
 private const val PREF_PLANNED_DAILY_HOURS = "planned_daily_hours"
 private const val PREF_PLANNED_SET_DATE = "planned_set_date"
+private const val PREF_PLANNED_BASELINE_HOURS = "planned_baseline_hours"
 private const val PREF_SELECTED_CALENDAR_DATES = "selected_calendar_dates"
 private const val PREF_SCHEDULE_SHIFTS = "schedule_shifts"
 private const val PREF_SCHEDULE_DEFAULT_USER = "schedule_default_user"
+private const val PREF_COUNTDOWN_TITLE = "countdown_title"
+private const val PREF_COUNTDOWN_DATE = "countdown_date"
+private const val PREF_RECIPES_JSON = "recipes_json"
+
+data class CountdownInfo(
+    val title: String,
+    val date: LocalDate
+)
 
 /** 默认每日标准工时（小时） */
 const val DEFAULT_DAILY_HOURS = 7.5
@@ -3041,6 +3525,657 @@ private fun loadDailyHours(context: Context): Double {
     return prefs.getFloat(PREF_DAILY_HOURS, DEFAULT_DAILY_HOURS.toFloat()).toDouble()
 }
 
+private fun saveDailyHours(context: Context, hours: Double) {
+    context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putFloat(PREF_DAILY_HOURS, hours.toFloat())
+        .apply()
+}
+
+private fun loadCountdownInfo(context: Context): CountdownInfo? {
+    val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    val title = prefs.getString(PREF_COUNTDOWN_TITLE, null)?.trim() ?: return null
+    val dateRaw = prefs.getString(PREF_COUNTDOWN_DATE, null) ?: return null
+    if (title.isEmpty()) return null
+    val date = runCatching { LocalDate.parse(dateRaw) }.getOrNull() ?: return null
+    return CountdownInfo(title = title, date = date)
+}
+
+private fun saveCountdownInfo(context: Context, info: CountdownInfo?) {
+    val edit = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+    if (info == null) {
+        edit.remove(PREF_COUNTDOWN_TITLE)
+        edit.remove(PREF_COUNTDOWN_DATE)
+    } else {
+        edit.putString(PREF_COUNTDOWN_TITLE, info.title.trim())
+        edit.putString(PREF_COUNTDOWN_DATE, info.date.toString())
+    }
+    edit.apply()
+}
+
+private val recipeGson = Gson()
+
+private fun loadRecipes(context: Context): Map<LocalDate, DailyRecipe> {
+    val raw = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        .getString(PREF_RECIPES_JSON, "") ?: ""
+    if (raw.isBlank()) return emptyMap()
+    return runCatching {
+        val type = object : TypeToken<Map<String, DailyRecipe>>() {}.type
+        val parsed: Map<String, DailyRecipe> = recipeGson.fromJson(raw, type) ?: emptyMap()
+        parsed.mapNotNull { (dateStr, recipe) ->
+            val date = runCatching { LocalDate.parse(dateStr) }.getOrNull() ?: return@mapNotNull null
+            if (recipe.isEmpty()) null else (date to recipe)
+        }.toMap()
+    }.getOrDefault(emptyMap())
+}
+
+private fun saveRecipes(context: Context, recipes: Map<LocalDate, DailyRecipe>) {
+    val serializedMap = recipes
+        .filterValues { !it.isEmpty() }
+        .mapKeys { (date, _) -> date.toString() }
+    val json = recipeGson.toJson(serializedMap)
+    context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        .edit()
+        .putString(PREF_RECIPES_JSON, json)
+        .apply()
+}
+
+private data class MealSectionDisplay(
+    val keyPrefix: String,
+    val title: String,
+    val groups: List<RecipeCategoryGroup>,
+    val accentColor: Color,
+    val badgeBgColor: Color
+)
+
+@Composable
+private fun Modifier.scrollableCardBoundarySwitch(
+    listState: LazyListState,
+    onSwitchPage: (Int) -> Unit
+): Modifier {
+    val currentOnSwitchPage by rememberUpdatedState(onSwitchPage)
+    return this.pointerInput(listState) {
+        val touchSlop = viewConfiguration.touchSlop
+        val switchThreshold = 80f
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val pointerId = down.id
+            val startedAtTop = !listState.canScrollBackward
+            val startedAtBottom = !listState.canScrollForward
+            var totalDx = 0f
+            var totalDy = 0f
+            // 0 = 未决定, 1 = 水平滑动(交由外层切换日期), 2 = 列表正常滚动(阻止冒泡), 3 = 到顶/到底后继续滑动(切换显示内容)
+            var mode = 0
+
+            while (true) {
+                val initialEvent = awaitPointerEvent(PointerEventPass.Initial)
+                val initialChange = initialEvent.changes.firstOrNull { it.id == pointerId } ?: break
+                if (!initialChange.pressed) break
+
+                val delta = initialChange.position - initialChange.previousPosition
+                totalDx += delta.x
+                totalDy += delta.y
+
+                if (mode == 0) {
+                    val absDx = kotlin.math.abs(totalDx)
+                    val absDy = kotlin.math.abs(totalDy)
+                    if (absDx > touchSlop || absDy > touchSlop) {
+                        mode = if (absDx >= absDy) {
+                            1
+                        } else if ((totalDy < 0f && startedAtBottom) || (totalDy > 0f && startedAtTop)) {
+                            3
+                        } else {
+                            2
+                        }
+                    }
+                }
+
+                if (mode == 3) {
+                    initialChange.consume()
+                }
+
+                val mainEvent = awaitPointerEvent(PointerEventPass.Main)
+                val mainChange = mainEvent.changes.firstOrNull { it.id == pointerId } ?: break
+                if (!mainChange.pressed) break
+
+                if (mode == 2) {
+                    mainChange.consume()
+                }
+            }
+
+            if (mode == 3) {
+                if (totalDy < -switchThreshold && startedAtBottom) {
+                    currentOnSwitchPage(1)
+                } else if (totalDy > switchThreshold && startedAtTop) {
+                    currentOnSwitchPage(-1)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecipeCardContent(
+    date: LocalDate,
+    today: LocalDate,
+    recipe: DailyRecipe,
+    onSwitchPage: (Int) -> Unit
+) {
+    val listState = rememberLazyListState()
+    var currentTime by remember { mutableStateOf(LocalTime.now()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, date, today) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && date == today) {
+                currentTime = LocalTime.now()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    LaunchedEffect(date, today) {
+        if (date == today) {
+            while (true) {
+                currentTime = LocalTime.now()
+                delay(15_000L)
+            }
+        }
+    }
+
+    // 显示当天菜谱时：08:30 以前默认（先早餐后午餐），08:30 及以后倒向（先午餐后早餐）；非当天保持默认顺序
+    val showLunchFirst = date == today && !currentTime.isBefore(LocalTime.of(8, 30))
+
+    LaunchedEffect(date, showLunchFirst) {
+        listState.scrollToItem(0)
+    }
+    val isScrollable by remember {
+        derivedStateOf {
+            listState.canScrollForward || listState.canScrollBackward
+        }
+    }
+
+    val breakfastAccent = Color(0xFFD97706)
+    val breakfastBg = Color(0xFFF59E0B).copy(alpha = 0.14f)
+    val lunchAccent = MaterialTheme.colorScheme.primary
+    val lunchBg = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+    val dateLabel = "${date.monthValue}月${date.dayOfMonth}日"
+
+    val breakfastSection = MealSectionDisplay(
+        keyPrefix = "bf",
+        title = "早餐",
+        groups = recipe.breakfast,
+        accentColor = breakfastAccent,
+        badgeBgColor = breakfastBg
+    )
+    val lunchSection = MealSectionDisplay(
+        keyPrefix = "lc",
+        title = "午餐",
+        groups = recipe.lunch,
+        accentColor = lunchAccent,
+        badgeBgColor = lunchBg
+    )
+    val orderedSections = if (showLunchFirst) {
+        listOf(lunchSection, breakfastSection)
+    } else {
+        listOf(breakfastSection, lunchSection)
+    }.filter { it.groups.isNotEmpty() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .scrollableCardBoundarySwitch(
+                listState = listState,
+                onSwitchPage = onSwitchPage
+            )
+    ) {
+        LazyColumn(
+            state = listState,
+            userScrollEnabled = isScrollable,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            orderedSections.forEachIndexed { sectionIndex, section ->
+                item(key = "header_${section.keyPrefix}_$date") {
+                    Row(
+                        modifier = Modifier.padding(top = if (sectionIndex > 0) 4.dp else 0.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .background(section.badgeBgColor, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                        ) {
+                            Text(
+                                text = section.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = section.accentColor
+                            )
+                        }
+                        if (sectionIndex == 0) {
+                            Text(
+                                text = dateLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                itemsIndexed(
+                    items = section.groups,
+                    key = { idx, group -> "${section.keyPrefix}_${date}_${idx}_${group.category}" }
+                ) { _, group ->
+                    RecipeCategoryRow(
+                        category = group.category,
+                        items = group.items,
+                        accentColor = section.accentColor
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RecipeCategoryRow(
+    category: String,
+    items: List<String>,
+    accentColor: Color
+) {
+    Text(
+        text = androidx.compose.ui.text.buildAnnotatedString {
+            withStyle(
+                SpanStyle(
+                    fontWeight = FontWeight.SemiBold,
+                    color = accentColor
+                )
+            ) {
+                append("${category}：")
+            }
+            withStyle(
+                SpanStyle(
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            ) {
+                append(items.joinToString(" · "))
+            }
+        },
+        style = MaterialTheme.typography.bodySmall,
+        lineHeight = 18.sp
+    )
+}
+
+private fun formatHoursInput(hours: Double, locale: Locale): String {
+    return if (hours * 10.0 == kotlin.math.floor(hours * 10.0)) {
+        String.format(locale, "%.1f", hours)
+    } else {
+        hours.toBigDecimal().stripTrailingZeros().toPlainString()
+    }
+}
+
+@Composable
+private fun CountdownCardContent(
+    info: CountdownInfo,
+    today: LocalDate,
+    locale: Locale,
+    dateFormatter: DateTimeFormatter,
+    isCompactHeight: Boolean = false
+) {
+    val daysDiff = remember(today, info.date) {
+        ChronoUnit.DAYS.between(today, info.date)
+    }
+    val weekdayLabel = remember(info.date, locale) {
+        info.date.dayOfWeek.getDisplayName(TextStyle.SHORT, locale)
+    }
+
+    val accentColor = when {
+        daysDiff > 0L -> MaterialTheme.colorScheme.primary
+        daysDiff == 0L -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val tagBgColor = when {
+        daysDiff > 0L -> MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+        daysDiff == 0L -> MaterialTheme.colorScheme.error.copy(alpha = 0.15f)
+        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    }
+    val tagLabel = when {
+        daysDiff > 0L -> "倒数日"
+        daysDiff == 0L -> "就是今天"
+        else -> "已过去"
+    }
+    val badgeBgColor = when {
+        daysDiff > 0L -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+        daysDiff == 0L -> MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp, vertical = if (isCompactHeight) 8.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 4.dp else 6.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .background(tagBgColor, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = tagLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentColor
+                    )
+                }
+                Text(
+                    text = info.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = "目标日：${info.date.format(dateFormatter)}（${weekdayLabel}）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .background(badgeBgColor, RoundedCornerShape(10.dp))
+                .padding(
+                    horizontal = 14.dp,
+                    vertical = if (isCompactHeight) 6.dp else 10.dp
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (daysDiff == 0L) {
+                Text(
+                    text = "今天",
+                    fontSize = if (isCompactHeight) 20.sp else 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = accentColor
+                )
+            } else {
+                val absDays = kotlin.math.abs(daysDiff)
+                val prefixText = if (daysDiff > 0L) "还有" else "已过"
+                if (isCompactHeight) {
+                    Text(
+                        text = androidx.compose.ui.text.buildAnnotatedString {
+                            withStyle(
+                                SpanStyle(
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            ) {
+                                append("$prefixText ")
+                            }
+                            withStyle(
+                                SpanStyle(
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accentColor
+                                )
+                            ) {
+                                append(absDays.toString())
+                            }
+                            withStyle(
+                                SpanStyle(
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            ) {
+                                append(" 天")
+                            }
+                        }
+                    )
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(0.dp)
+                    ) {
+                        Text(
+                            text = prefixText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = androidx.compose.ui.text.buildAnnotatedString {
+                                withStyle(
+                                    SpanStyle(
+                                        fontSize = 26.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = accentColor
+                                    )
+                                ) {
+                                    append(absDays.toString())
+                                }
+                                withStyle(
+                                    SpanStyle(
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                ) {
+                                    append(" 天")
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@Composable
+private fun SettingsScreen(
+    onDismissRequest: () -> Unit,
+    recipeSubtitle: String,
+    onImportRecipeClick: () -> Unit,
+    onImportRecipeLongClick: () -> Unit,
+    countdownSubtitle: String,
+    onSetCountdownClick: () -> Unit,
+    dailyHoursSubtitle: String,
+    onSetDailyHoursClick: () -> Unit,
+    scheduleSubtitle: String,
+    onScheduleClick: () -> Unit,
+    onScheduleLongClick: () -> Unit,
+    syncSubtitle: String,
+    onSyncClick: () -> Unit,
+    adjustSubtitle: String,
+    hasActiveAdjust: Boolean,
+    onAdjustClick: () -> Unit,
+    onAdjustLongClick: () -> Unit
+) {
+    BackHandler(onBack = onDismissRequest)
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("配置", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    IconButton(onClick = onDismissRequest) {
+                        Icon(Icons.Default.ArrowBack, contentDescription = "返回")
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                )
+            )
+        }
+    ) { paddingValues ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(paddingValues)
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            SettingsActionButton(
+                text = "导入菜谱",
+                subtitle = recipeSubtitle,
+                onClick = onImportRecipeClick,
+                onLongClick = onImportRecipeLongClick
+            )
+
+            SettingsActionButton(
+                text = "设置倒数日",
+                subtitle = countdownSubtitle,
+                onClick = onSetCountdownClick
+            )
+
+            SettingsActionButton(
+                text = "设置每日工时",
+                subtitle = dailyHoursSubtitle,
+                onClick = onSetDailyHoursClick
+            )
+
+            SettingsActionButton(
+                text = "本月排班",
+                subtitle = scheduleSubtitle,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.DateRange,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                onClick = onScheduleClick,
+                onLongClick = onScheduleLongClick
+            )
+
+            SettingsActionButton(
+                text = "数据同步",
+                subtitle = syncSubtitle,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                onClick = onSyncClick
+            )
+
+            SettingsActionButton(
+                text = "修正工时",
+                subtitle = adjustSubtitle,
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                },
+                showBadgeDot = hasActiveAdjust,
+                onClick = onAdjustClick,
+                onLongClick = onAdjustLongClick
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SettingsActionButton(
+    text: String,
+    subtitle: String? = null,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    leadingIcon: (@Composable () -> Unit)? = null,
+    showBadgeDot: Boolean = false
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(if (subtitle != null) 62.dp else 56.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = rememberRipple(),
+                onClick = onClick,
+                onLongClick = onLongClick
+            ),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                if (leadingIcon != null) {
+                    leadingIcon()
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Box {
+                    Text(
+                        text = text,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    if (showBadgeDot) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 10.dp, y = (-2).dp)
+                                .size(7.dp)
+                                .background(MaterialTheme.colorScheme.error, shape = CircleShape)
+                        )
+                    }
+                }
+            }
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.82f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}
+
 private fun loadPlannedDailyHours(context: Context): Double {
     val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
     return prefs.getFloat(PREF_PLANNED_DAILY_HOURS, DEFAULT_PLANNED_DAILY_HOURS.toFloat()).toDouble()
@@ -3071,6 +4206,131 @@ private fun clearPlannedSetDate(context: Context) {
         .edit()
         .remove(PREF_PLANNED_SET_DATE)
         .apply()
+}
+
+private fun loadPlannedBaselineHours(context: Context): Double? {
+    val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    if (!prefs.contains(PREF_PLANNED_BASELINE_HOURS)) return null
+    val value = Double.fromBits(prefs.getLong(PREF_PLANNED_BASELINE_HOURS, Double.NaN.toRawBits()))
+    return value.takeIf { !it.isNaN() && it >= 0.0 }
+}
+
+private fun savePlannedBaselineHours(context: Context, hours: Double?) {
+    val edit = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+    if (hours == null || hours.isNaN()) {
+        edit.remove(PREF_PLANNED_BASELINE_HOURS)
+    } else {
+        edit.putLong(PREF_PLANNED_BASELINE_HOURS, hours.toRawBits())
+    }
+    edit.apply()
+}
+
+private fun countPlannedDaysInRange(
+    start: LocalDate,
+    endInclusive: LocalDate,
+    plannedDates: List<LocalDate>,
+    overrides: Map<LocalDate, Boolean>,
+    punches: List<Long>
+): Int {
+    if (endInclusive.isBefore(start)) return 0
+    val targetMonth = YearMonth.from(start)
+    val validPlannedInMonth = plannedDates.filter {
+        YearMonth.from(it) == targetMonth && !it.isBefore(start)
+    }
+    if (validPlannedInMonth.isNotEmpty()) {
+        return validPlannedInMonth.count { !it.isAfter(endInclusive) }
+    }
+    val workdayCount = generateSequence(start) { it.plusDays(1) }
+        .takeWhile { !it.isAfter(endInclusive) }
+        .count { date -> overrides[date] ?: isDefaultWorkday(date) }
+    val startIsWorkday = overrides[start] ?: isDefaultWorkday(start)
+    val extraStartRestDay = if (!startIsWorkday && punches.any { timestampToLocalDate(it) == start }) 1 else 0
+    return workdayCount + extraStartRestDay
+}
+
+private fun calculatePlanBaselineHours(
+    punches: List<Long>,
+    month: YearMonth,
+    effectiveSetDate: LocalDate,
+    adjustInfo: AdjustInfo?,
+    savedBaselineHours: Double?
+): Double {
+    val zone = ZoneId.systemDefault()
+    val monthStart = month.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    val setDateStart = effectiveSetDate.atStartOfDay(zone).toInstant().toEpochMilli()
+    if (setDateStart <= monthStart) {
+        return 0.0
+    }
+    // 1. 无修正工时：动态统计月初至计划起始日零点前的本地已成对工时
+    if (adjustInfo == null || adjustInfo.month != month) {
+        return calculateWorkedMillis(punches, monthStart, setDateStart) / 3_600_000.0
+    }
+    // 2. 修正截止时间早于计划起始日零点：修正工时 + [修正截止时间, 计划起始日零点) 之间完成的成对工时
+    if (adjustInfo.endMillis < setDateStart) {
+        val sorted = punches.sorted()
+        var betweenMillis = 0L
+        var i = 0
+        while (i < sorted.size) {
+            val s = sorted[i]
+            val e = sorted.getOrNull(i + 1)
+            val sDate = timestampToLocalDate(s)
+            if (e == null || sDate != timestampToLocalDate(e)) {
+                i += 1
+                continue
+            }
+            if (YearMonth.from(sDate) == month && e > adjustInfo.endMillis && e <= setDateStart && e > s) {
+                betweenMillis += (e - s)
+            }
+            i += 2
+        }
+        return adjustInfo.hours + betweenMillis / 3_600_000.0
+    }
+    // 3. 修正截止时间落在计划起始日当天或之后（例如今日中途修正后设定的计划，或计划设定后做了修正但未重设计划）：优先使用设定计划时的基准工时
+    return savedBaselineHours ?: (calculateWorkedMillis(punches, monthStart, setDateStart) / 3_600_000.0)
+}
+
+private fun calculateEffectiveTodayHours(
+    punches: List<Long>,
+    today: LocalDate,
+    month: YearMonth,
+    adjustInfo: AdjustInfo?
+): Double {
+    if (YearMonth.from(today) != month) return 0.0
+    if (adjustInfo == null || adjustInfo.month != month) {
+        return calculateHoursForDay(punches, today)
+    }
+    val zone = ZoneId.systemDefault()
+    val startOfToday = today.atStartOfDay(zone).toInstant().toEpochMilli()
+    val endOfToday = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    if (adjustInfo.endMillis < startOfToday) {
+        return calculateHoursForDay(punches, today)
+    }
+
+    val todayPunches = punches.filter { timestampToLocalDate(it) == today }.sorted()
+    var afterAdjustMillis = 0L
+    var localBeforeAdjustMillis = 0L
+    for (i in 0 until todayPunches.size step 2) {
+        val s = todayPunches[i]
+        val e = todayPunches.getOrNull(i + 1) ?: continue
+        if (e > s) {
+            if (e > adjustInfo.endMillis) {
+                afterAdjustMillis += (e - s)
+            } else {
+                localBeforeAdjustMillis += (e - s)
+            }
+        }
+    }
+
+    val monthStart = month.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    val localBeforeTodayHours = calculateWorkedMillis(punches, monthStart, startOfToday) / 3_600_000.0
+    val inferredBeforeAdjustHours = adjustInfo.hours - localBeforeTodayHours
+    val maxPossibleBeforeAdjustHours = (minOf(adjustInfo.endMillis, endOfToday) - startOfToday).coerceAtLeast(0L) / 3_600_000.0
+    val beforeAdjustHours = if (inferredBeforeAdjustHours in 0.0..(maxPossibleBeforeAdjustHours + 1e-6)) {
+        inferredBeforeAdjustHours
+    } else {
+        localBeforeAdjustMillis / 3_600_000.0
+    }
+    return beforeAdjustHours + afterAdjustMillis / 3_600_000.0
 }
 
 
