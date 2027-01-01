@@ -206,24 +206,27 @@ object ScheduleExcelParser {
                 val rows = rowsByNum.values.toList()
                 if (rows.isEmpty()) return null
 
+                // 2.5 从标题/前几行尝试提取显式的排班年份与月份（例如“2027年 1月值班表”或“1月值班表”）
+                val effectiveYearMonth = detectTitleYearMonth(rows, currentYearMonth)
+
                 // 3. 识别日期列
                 val colDateCount = mutableMapOf<String, Int>()
                 rows.forEach { r ->
                     r.forEach { (col, v) ->
-                        if (parseCellDate(v, currentYearMonth) != null) {
+                        if (parseCellDate(v, effectiveYearMonth) != null) {
                             colDateCount[col] = (colDateCount[col] ?: 0) + 1
                         }
                     }
                 }
                 val dateCol = colDateCount.maxByOrNull { it.value }?.key ?: return null
-                val firstDateRowIndex = rows.indexOfFirst { parseCellDate(it[dateCol] ?: "", currentYearMonth) != null }
+                val firstDateRowIndex = rows.indexOfFirst { parseCellDate(it[dateCol] ?: "", effectiveYearMonth) != null }
                 if (firstDateRowIndex < 0) return null
 
                 // 4. 统计各列有效名字出现次数，找出排班人员候选列
                 val colNameCount = mutableMapOf<String, Int>()
                 for (i in firstDateRowIndex until rows.size) {
                     val r = rows[i]
-                    if (parseCellDate(r[dateCol] ?: "", currentYearMonth) == null) continue
+                    if (parseCellDate(r[dateCol] ?: "", effectiveYearMonth) == null) continue
                     for ((col, text) in r) {
                         if (col == dateCol) continue
                         val names = extractNamesFromCell(text)
@@ -289,7 +292,7 @@ object ScheduleExcelParser {
                 // 第一步：先从白班列提取所有排班日期及全部值班人员名单（knownNames）
                 for (r in rows) {
                     val dateStr = r[dateCol] ?: continue
-                    val date = parseCellDate(dateStr, currentYearMonth) ?: continue
+                    val date = parseCellDate(dateStr, effectiveYearMonth) ?: continue
                     if (!allDates.contains(date)) {
                         allDates.add(date)
                     }
@@ -312,7 +315,7 @@ object ScheduleExcelParser {
                 if (knownNames.isNotEmpty()) {
                     for (r in rows) {
                         val dateStr = r[dateCol] ?: continue
-                        val date = parseCellDate(dateStr, currentYearMonth) ?: continue
+                        val date = parseCellDate(dateStr, effectiveYearMonth) ?: continue
 
                         val rightCellText = r.entries
                             .filter { colToIndex(it.key) > dayColIndex && it.value.isNotBlank() }
@@ -394,6 +397,50 @@ object ScheduleExcelParser {
         return index - 1
     }
 
+    private fun detectTitleYearMonth(
+        rows: List<Map<String, String>>,
+        fallbackYearMonth: YearMonth
+    ): YearMonth {
+        val explicitYearMonthRegex = Regex(
+            "(20\\d{2})\\s*(?:年\\s*(1[0-2]|0?[1-9])\\s*月(?!\\s*\\d+\\s*日)|[./-]\\s*(1[0-2]|0?[1-9])(?=\\s*(?:值班|排班|月|$)))"
+        )
+        val monthOnlyTitleRegex = Regex(
+            "(?<!\\d)(1[0-2]|0?[1-9])\\s*月(?:份)?\\s*[^0-9\\n]{0,8}(?:值班|排班)"
+        )
+
+        val headerRows = rows.take(5)
+        for (row in headerRows) {
+            for (text in row.values) {
+                val ymMatch = explicitYearMonthRegex.find(text)
+                if (ymMatch != null) {
+                    val year = ymMatch.groupValues[1].toIntOrNull()
+                    val monthStr = ymMatch.groupValues[2].ifEmpty { ymMatch.groupValues[3] }
+                    val month = monthStr.toIntOrNull()
+                    if (year != null && month != null && month in 1..12) {
+                        return YearMonth.of(year, month)
+                    }
+                }
+            }
+        }
+        for (row in headerRows) {
+            for (text in row.values) {
+                val mMatch = monthOnlyTitleRegex.find(text)
+                if (mMatch != null) {
+                    val month = mMatch.groupValues[1].toIntOrNull()
+                    if (month != null && month in 1..12) {
+                        val resolvedYear = when {
+                            fallbackYearMonth.monthValue == 12 && month == 1 -> fallbackYearMonth.year + 1
+                            fallbackYearMonth.monthValue == 1 && month == 12 -> fallbackYearMonth.year - 1
+                            else -> fallbackYearMonth.year
+                        }
+                        return YearMonth.of(resolvedYear, month)
+                    }
+                }
+            }
+        }
+        return fallbackYearMonth
+    }
+
     fun parseCellDate(cellValue: String, currentYearMonth: YearMonth): LocalDate? {
         val trimmed = cellValue.trim()
         if (trimmed.isEmpty()) return null
@@ -414,11 +461,16 @@ object ScheduleExcelParser {
             return runCatching { LocalDate.of(y, m, d) }.getOrNull()
         }
 
-        // 3. Month-Day: MM-dd, MM/dd
+        // 3. Month-Day: MM-dd, MM/dd, M月d日（兼容 12 月底导入次年 1 月等跨年场景）
         if (parts.size == 2) {
             val m = parts[0]
             val d = parts[1]
-            return runCatching { LocalDate.of(currentYearMonth.year, m, d) }.getOrNull()
+            val resolvedYear = when {
+                currentYearMonth.monthValue == 12 && m == 1 -> currentYearMonth.year + 1
+                currentYearMonth.monthValue == 1 && m == 12 -> currentYearMonth.year - 1
+                else -> currentYearMonth.year
+            }
+            return runCatching { LocalDate.of(resolvedYear, m, d) }.getOrNull()
         }
 
         // 4. Day of month: 1..31

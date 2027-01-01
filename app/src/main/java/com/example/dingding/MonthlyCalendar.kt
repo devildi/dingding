@@ -183,6 +183,7 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
     }
     val useWeekView = isSquareishScreen || isLandscape
     val isPastMonth = yearMonth.isBefore(YearMonth.from(today))
+    val isFutureMonth = yearMonth.isAfter(YearMonth.from(today))
     val weeks = remember(yearMonth, useWeekView, today, isLandscape) {
         val monthGrid = buildMonthGrid(yearMonth)
         when {
@@ -203,9 +204,32 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
         }
     }
     var dailyHours by remember(context) { mutableStateOf(loadDailyHours(context)) }
+    remember(context) {
+        val currentMonth = YearMonth.from(LocalDate.now())
+        clearExpiredMonthlyPlanIfNeeded(
+            context = context,
+            currentRealMonth = currentMonth,
+            currentDailyHours = loadDailyHours(context)
+        )
+        clearExpiredRecipesIfNeeded(
+            context = context,
+            currentRealMonth = currentMonth
+        )
+    }
     var plannedDailyHours by remember(context) { mutableStateOf(loadPlannedDailyHours(context)) }
     var plannedSetDate by remember(context) { mutableStateOf(loadPlannedSetDate(context)) }
     var plannedBaselineHours by remember(context) { mutableStateOf(loadPlannedBaselineHours(context)) }
+    val selectedCalendarDates = remember(context, yearMonth) {
+        mutableStateListOf<LocalDate>().apply {
+            val saved = loadSelectedCalendarDates(context).filter { YearMonth.from(it) == yearMonth }
+            addAll(saved)
+        }
+    }
+    val recipeMap = remember(context) {
+        mutableStateMapOf<LocalDate, DailyRecipe>().apply {
+            putAll(loadRecipes(context))
+        }
+    }
     val scope = rememberCoroutineScope()
     var dialogDate by remember { mutableStateOf<LocalDate?>(null) }
     var clearPunchDate by remember { mutableStateOf<LocalDate?>(null) }
@@ -224,23 +248,38 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 val now = LocalDate.now()
+                val nowMonth = YearMonth.from(now)
+                val monthChanged = YearMonth.from(today) != nowMonth
                 if (today != now) {
                     val oldToday = today
-                    val monthChanged = today.month != now.month
                     today = now
-                    yearMonth = YearMonth.from(now)
+                    yearMonth = nowMonth
                     if (selectedDate == oldToday) {
                         selectedDate = now
                     }
-                    if (monthChanged) {
-                        plannedDailyHours = dailyHours
-                        savePlannedDailyHours(context, dailyHours)
-                        plannedSetDate = null
-                        clearPlannedSetDate(context)
-                        plannedBaselineHours = null
-                        savePlannedBaselineHours(context, null)
-                        saveSelectedCalendarDates(context, emptyList())
-                    }
+                }
+                val expiredCleared = clearExpiredMonthlyPlanIfNeeded(
+                    context = context,
+                    currentRealMonth = nowMonth,
+                    currentDailyHours = dailyHours
+                )
+                if (monthChanged || expiredCleared) {
+                    plannedDailyHours = dailyHours
+                    savePlannedDailyHours(context, dailyHours)
+                    plannedSetDate = null
+                    clearPlannedSetDate(context)
+                    plannedBaselineHours = null
+                    savePlannedBaselineHours(context, null)
+                    selectedCalendarDates.clear()
+                    saveSelectedCalendarDates(context, emptyList())
+                }
+                val expiredRecipesCleared = clearExpiredRecipesIfNeeded(
+                    context = context,
+                    currentRealMonth = nowMonth
+                )
+                if (monthChanged || expiredRecipesCleared) {
+                    recipeMap.clear()
+                    recipeMap.putAll(loadRecipes(context))
                 }
                 punches.clear()
                 punches.addAll(loadPunches(context))
@@ -315,13 +354,9 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
     var countdownDateInput by remember { mutableStateOf(LocalDate.now()) }
     var showStandardDailyHoursDialog by remember { mutableStateOf(false) }
     var standardDailyHoursInput by remember { mutableStateOf("") }
-    val recipeMap = remember(context) {
-        mutableStateMapOf<LocalDate, DailyRecipe>().apply {
-            putAll(loadRecipes(context))
-        }
-    }
     var showDailyHoursDialog by remember { mutableStateOf(false) }
     var showScheduleDialog by remember { mutableStateOf(false) }
+    var scheduleDialogMonth by remember { mutableStateOf(yearMonth) }
     var showClearScheduleDialog by remember { mutableStateOf(false) }
     var isNightShift by remember { mutableStateOf(false) }
     val scheduleShiftMap = remember(context) {
@@ -337,8 +372,9 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
+            val baseMonth = if (showScheduleDialog) scheduleDialogMonth else yearMonth
             scope.launch(Dispatchers.IO) {
-                val parsed = ScheduleExcelParser.parse(context, uri, yearMonth)
+                val parsed = ScheduleExcelParser.parse(context, uri, baseMonth)
                 withContext(Dispatchers.Main) {
                     if (parsed == null || parsed.personSchedules.isEmpty()) {
                         Toast.makeText(context, "未能从表格中识别到排班数据", Toast.LENGTH_SHORT).show()
@@ -367,12 +403,6 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
     var punchMode by remember(context) { mutableStateOf(getPunchMode(context)) }
     var dailyHoursInput by remember { mutableStateOf("") }
     var plannedDailyHoursInput by remember { mutableStateOf("") }
-    val selectedCalendarDates = remember(context, yearMonth) {
-        mutableStateListOf<LocalDate>().apply {
-            val saved = loadSelectedCalendarDates(context).filter { YearMonth.from(it) == yearMonth }
-            addAll(saved)
-        }
-    }
     val draftCalendarDates = remember { mutableStateListOf<LocalDate>() }
     var isSortDescending by remember { mutableStateOf(true) }
     val hasTargetDatePunches by remember {
@@ -433,7 +463,6 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                     if (parsed.isNullOrEmpty()) {
                         Toast.makeText(context, "未能从表格中识别到菜谱数据", Toast.LENGTH_SHORT).show()
                     } else {
-                        recipeMap.clear()
                         recipeMap.putAll(parsed)
                         saveRecipes(context, recipeMap.toMap())
                         val minDate = parsed.keys.minOrNull()
@@ -594,10 +623,11 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                         countWorkdaysUpToDate(yearMonth, today, overridesMap) * dailyHours - monthHours
                     }
 
-                    // 只有当差值 >= 0 时才显示建议下班时间
-                    if (difference >= 0) {
+                    // 只有当差值 > 0（确实还欠缺工时）时才显示建议下班时间
+                    val neededMillis = (difference * 3_600_000).toLong()
+                    if (neededMillis > 0L) {
                         val lastClockInTimestamp = sorted.last()
-                        val suggestedClockOutMillis = lastClockInTimestamp + (difference * 3_600_000).toLong()
+                        val suggestedClockOutMillis = lastClockInTimestamp + neededMillis
                         val suggestedClockOutDate = Instant.ofEpochMilli(suggestedClockOutMillis)
                             .atZone(ZoneId.systemDefault())
                             .toLocalDate()
@@ -634,7 +664,7 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
     }
     val baseFabVisible by remember {
         derivedStateOf {
-            !yearMonth.isBefore(YearMonth.from(today)) &&
+            yearMonth == YearMonth.from(today) &&
                 (selectedDate == null || selectedDate == today)
         }
     }
@@ -873,6 +903,25 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                     punches.any { timestampToLocalDate(it).let { d -> YearMonth.from(d) == yearMonth } }
                 }
             }
+            val futureMonthShifts = if (isFutureMonth) {
+                scheduleShiftMap.filter { (d, _) -> d.year == yearMonth.year && d.month == yearMonth.month }
+            } else {
+                emptyMap()
+            }
+            val futureDayShiftCount = futureMonthShifts.values.count { it == "DAY" }
+            val futureNightShiftCount = futureMonthShifts.values.count { it == "NIGHT" }
+            val selectedFutureDateText = if (isFutureMonth && selectedDate != null && YearMonth.from(selectedDate) == yearMonth) {
+                val target = selectedDate!!
+                val dayKind = if (overrides[target] ?: isDefaultWorkday(target)) "工作日" else "休息日"
+                val shiftLabel = when (scheduleShiftMap[target]) {
+                    "DAY" -> " · 白班"
+                    "NIGHT" -> " · 夜班"
+                    else -> ""
+                }
+                "${target.monthValue}月${target.dayOfMonth}日：${dayKind}${shiftLabel}"
+            } else {
+                ""
+            }
             WorkSummary(
                 workdays = workdayCount,
                 totalHours = totalWorkHours,
@@ -891,6 +940,10 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                     },
                 isTimerClickable = ((if (yearMonth == YearMonth.from(today)) (selectedDate ?: today) else selectedDate) == today) && todayPunches.size % 2 != 0,
                 isPastMonth = isPastMonth,
+                isFutureMonth = isFutureMonth,
+                futureDayShiftCount = futureDayShiftCount,
+                futureNightShiftCount = futureNightShiftCount,
+                selectedFutureDateText = selectedFutureDateText,
                 onClick = { showTodayTimerDialog = true },
                 onMonthlyStatsClick = {
                     if (hasMonthData) {
@@ -1310,12 +1363,28 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
     }
 
     if (showMonthPickerDialog) {
+        val currentRealMonth = YearMonth.from(today)
+        val futureMonthsWithData = buildSet {
+            scheduleShiftMap.keys.forEach { d ->
+                val ym = YearMonth.from(d)
+                if (ym.isAfter(currentRealMonth)) add(ym)
+            }
+            recipeMap.keys.forEach { d ->
+                val ym = YearMonth.from(d)
+                if (ym.isAfter(currentRealMonth)) add(ym)
+            }
+            overrides.keys.forEach { d ->
+                val ym = YearMonth.from(d)
+                if (ym.isAfter(currentRealMonth)) add(ym)
+            }
+        }
         MonthPickerDialog(
             initialYearMonth = yearMonth,
-            currentYearMonth = YearMonth.from(today),
+            currentYearMonth = currentRealMonth,
+            futureMonthsWithData = futureMonthsWithData,
             onMonthSelected = { selected ->
                 yearMonth = selected
-                selectedDate = if (selected == YearMonth.from(today)) today else null
+                selectedDate = if (selected == currentRealMonth) today else null
             },
             onDismissRequest = { showMonthPickerDialog = false }
         )
@@ -1347,16 +1416,34 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
             "当前 $hoursFormatted 小时（自定义）"
         }
 
+        val currentRealMonth = YearMonth.from(today)
         val currentMonthShifts = scheduleShiftMap.filter { (d, _) ->
             d.year == yearMonth.year && d.month == yearMonth.month
+        }
+        val futureScheduledMonths = if (yearMonth == currentRealMonth) {
+            scheduleShiftMap.keys
+                .map { YearMonth.from(it) }
+                .filter { it.isAfter(currentRealMonth) }
+                .distinct()
+                .sorted()
+        } else {
+            emptyList()
+        }
+        val futureScheduleSuffix = if (futureScheduledMonths.isNotEmpty()) {
+            val labels = futureScheduledMonths.joinToString("、") { ym ->
+                if (ym.year == currentRealMonth.year) "${ym.monthValue}月" else "${ym.year}年${ym.monthValue}月"
+            }
+            " · 已预排$labels"
+        } else {
+            ""
         }
         val scheduleSubtitle = if (currentMonthShifts.isNotEmpty()) {
             val dayCount = currentMonthShifts.values.count { it == "DAY" }
             val nightCount = currentMonthShifts.values.count { it == "NIGHT" }
             val userPrefix = if (defaultScheduleUser.isNotBlank()) "${defaultScheduleUser} · " else ""
-            "${userPrefix}${yearMonth.monthValue}月 白班${dayCount}天 / 夜班${nightCount}天（长按清空）"
+            "${userPrefix}${yearMonth.monthValue}月 白班${dayCount}天 / 夜班${nightCount}天${futureScheduleSuffix}（长按清空）"
         } else {
-            "${yearMonth.monthValue}月未排班"
+            "${yearMonth.monthValue}月未排班${futureScheduleSuffix}"
         }
 
         val currentAdjust = adjustInfo?.takeIf { it.month == yearMonth }
@@ -1406,6 +1493,7 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
             },
             scheduleSubtitle = scheduleSubtitle,
             onScheduleClick = {
+                scheduleDialogMonth = yearMonth
                 showScheduleDialog = true
             },
             onScheduleLongClick = {
@@ -1471,6 +1559,11 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                 overrides.clear()
                 overrides.putAll(loadOverrides(context))
                 dailyHours = loadDailyHours(context)
+                clearExpiredMonthlyPlanIfNeeded(
+                    context = context,
+                    currentRealMonth = YearMonth.from(today),
+                    currentDailyHours = dailyHours
+                )
                 plannedDailyHours = loadPlannedDailyHours(context)
                 plannedSetDate = loadPlannedSetDate(context)
                 plannedBaselineHours = loadPlannedBaselineHours(context)
@@ -1482,6 +1575,10 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                 scheduleShiftMap.putAll(loadScheduleShifts(context))
                 defaultScheduleUser = loadScheduleDefaultUser(context)
                 countdownInfo = loadCountdownInfo(context)
+                clearExpiredRecipesIfNeeded(
+                    context = context,
+                    currentRealMonth = YearMonth.from(today)
+                )
                 recipeMap.clear()
                 recipeMap.putAll(loadRecipes(context))
             }
@@ -2503,7 +2600,12 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
     }
 
     if (showScheduleDialog) {
-        val calendarWeeks = remember(yearMonth) { buildMonthGrid(yearMonth) }
+        val calendarWeeks = remember(scheduleDialogMonth) { buildMonthGrid(scheduleDialogMonth) }
+        val scheduleDialogTitle = when {
+            scheduleDialogMonth == YearMonth.from(today) -> "本月排班"
+            scheduleDialogMonth.year == today.year -> "${scheduleDialogMonth.monthValue}月排班"
+            else -> "${scheduleDialogMonth.year}年${scheduleDialogMonth.monthValue}月排班"
+        }
 
         AlertDialog(
             onDismissRequest = {
@@ -2518,7 +2620,7 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "本月排班",
+                        text = scheduleDialogTitle,
                         style = MaterialTheme.typography.titleLarge,
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
@@ -2540,14 +2642,14 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                                 },
                                 onLongClick = {
                                     val toRemove = scheduleShiftMap.keys.filter {
-                                        it.year == yearMonth.year && it.month == yearMonth.month
+                                        it.year == scheduleDialogMonth.year && it.month == scheduleDialogMonth.month
                                     }
                                     if (toRemove.isEmpty()) {
-                                        Toast.makeText(context, "${yearMonth.monthValue}月暂无排班数据", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "${scheduleDialogMonth.monthValue}月暂无排班数据", Toast.LENGTH_SHORT).show()
                                     } else {
                                         toRemove.forEach { scheduleShiftMap.remove(it) }
                                         saveScheduleShifts(context, scheduleShiftMap.toMap())
-                                        Toast.makeText(context, "已清空${yearMonth.year}年${yearMonth.monthValue}月排班数据", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, "已清空${scheduleDialogMonth.year}年${scheduleDialogMonth.monthValue}月排班数据", Toast.LENGTH_SHORT).show()
                                     }
                                 }
                             )
@@ -2616,7 +2718,7 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             week.forEach { date ->
-                                val isCurrentMonth = date.month == yearMonth.month
+                                val isCurrentMonth = date.month == scheduleDialogMonth.month && date.year == scheduleDialogMonth.year
                                 val shiftType = scheduleShiftMap[date] // "DAY", "NIGHT" 或 null
 
                                 val bgColor = when {
@@ -2698,7 +2800,9 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                         showScheduleDialog = false
                     }
                 ) {
-                    val monthShifts = scheduleShiftMap.filter { (d, _) -> d.year == yearMonth.year && d.month == yearMonth.month }
+                    val monthShifts = scheduleShiftMap.filter { (d, _) ->
+                        d.year == scheduleDialogMonth.year && d.month == scheduleDialogMonth.month
+                    }
                     val dayCount = monthShifts.values.count { it == "DAY" }
                     val nightCount = monthShifts.values.count { it == "NIGHT" }
                     val countText = if (monthShifts.isNotEmpty()) {
@@ -2848,8 +2952,14 @@ fun MonthlyCalendar(modifier: Modifier = Modifier) {
                             defaultScheduleUser = name
 
                             if (data.allDates.isNotEmpty()) {
-                                val targetMonth = YearMonth.from(data.allDates.first())
-                                if (targetMonth != yearMonth) {
+                                val targetMonth = data.allDates
+                                    .groupingBy { YearMonth.from(it) }
+                                    .eachCount()
+                                    .maxByOrNull { it.value }
+                                    ?.key ?: YearMonth.from(data.allDates.first())
+                                scheduleDialogMonth = targetMonth
+                                val currentRealMonth = YearMonth.from(today)
+                                if (!targetMonth.isAfter(currentRealMonth) && targetMonth != yearMonth) {
                                     yearMonth = targetMonth
                                 }
                             }
@@ -3065,6 +3175,10 @@ private fun WorkSummary(
     modifier: Modifier = Modifier,
     isTimerClickable: Boolean = false,
     isPastMonth: Boolean = false,
+    isFutureMonth: Boolean = false,
+    futureDayShiftCount: Int = 0,
+    futureNightShiftCount: Int = 0,
+    selectedFutureDateText: String = "",
     hasMonthData: Boolean = false,
     onClick: () -> Unit = {},
     onMonthlyStatsClick: () -> Unit = {},
@@ -3104,68 +3218,90 @@ private fun WorkSummary(
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium
             )
-            
-            val isMonthlyClickable = hasMonthData
 
-            // 新格式：XX月已打卡：X +/- Y = XX小时
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = if (isMonthlyClickable) Modifier.clickable { onMonthlyStatsClick() } else Modifier
-            ) {
+            if (isFutureMonth) {
+                val hasFutureShifts = futureDayShiftCount > 0 || futureNightShiftCount > 0
                 Text(
-                    text = "${monthLabel}已打卡：${workdaysUpToToday} X ${dailyHoursLabel} ",
+                    text = if (hasFutureShifts) {
+                        "${monthLabel}排班：白班 ${futureDayShiftCount} 天 / 夜班 ${futureNightShiftCount} 天"
+                    } else {
+                        "${monthLabel}暂未导入排班"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = if (isShortage) "- " else "+ ",
+                    text = if (selectedFutureDateText.isNotEmpty()) {
+                        selectedFutureDateText
+                    } else {
+                        "${monthLabel}尚未开始打卡"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Text(
-                    text = differenceLabel,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (isShortage) MaterialTheme.colorScheme.error else Color(0xFF4CAF50)
-                )
-                Text(
-                    text = " = ${monthlyHoursLabel}小时",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            
-            if (!isPastMonth) {
-                Text(
-                    text = if (isOvertime) "${monthLabel}已多打：${displayHoursLabel}小时" else "还需打卡：${displayHoursLabel}小时",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.combinedClickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = rememberRipple(),
-                        onClick = onPlanClick,
-                        onLongClick = onPlanLongClick
+            } else {
+                val isMonthlyClickable = hasMonthData
+
+                // 新格式：XX月已打卡：X +/- Y = XX小时
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = if (isMonthlyClickable) Modifier.clickable { onMonthlyStatsClick() } else Modifier
+                ) {
+                    Text(
+                        text = "${monthLabel}已打卡：${workdaysUpToToday} X ${dailyHoursLabel} ",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                )
-                Text(
-                    text = if (hasPunches) {
-                        "${targetDateLabel}：${targetDateHoursLabel}小时"
-                    } else {
-                        targetDateLabel.replace("已打卡", "无打卡记录")
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = if (isTimerClickable) Modifier.clickable { onClick() } else Modifier
-                )
-            } else if (targetDateLabel.isNotEmpty()) {
-                Text(
-                    text = if (hasPunches) {
-                        "${targetDateLabel}：${targetDateHoursLabel}小时"
-                    } else {
-                        targetDateLabel.replace("已打卡", "无打卡记录")
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                    Text(
+                        text = if (isShortage) "- " else "+ ",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = differenceLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isShortage) MaterialTheme.colorScheme.error else Color(0xFF4CAF50)
+                    )
+                    Text(
+                        text = " = ${monthlyHoursLabel}小时",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (!isPastMonth) {
+                    Text(
+                        text = if (isOvertime) "${monthLabel}已多打：${displayHoursLabel}小时" else "还需打卡：${displayHoursLabel}小时",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = rememberRipple(),
+                            onClick = onPlanClick,
+                            onLongClick = onPlanLongClick
+                        )
+                    )
+                    Text(
+                        text = if (hasPunches) {
+                            "${targetDateLabel}：${targetDateHoursLabel}小时"
+                        } else {
+                            targetDateLabel.replace("已打卡", "无打卡记录")
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = if (isTimerClickable) Modifier.clickable { onClick() } else Modifier
+                    )
+                } else if (targetDateLabel.isNotEmpty()) {
+                    Text(
+                        text = if (hasPunches) {
+                            "${targetDateLabel}：${targetDateHoursLabel}小时"
+                        } else {
+                            targetDateLabel.replace("已打卡", "无打卡记录")
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
@@ -3426,6 +3562,7 @@ private const val PREF_DAILY_HOURS = "daily_hours"
 private const val PREF_PLANNED_DAILY_HOURS = "planned_daily_hours"
 private const val PREF_PLANNED_SET_DATE = "planned_set_date"
 private const val PREF_PLANNED_BASELINE_HOURS = "planned_baseline_hours"
+private const val PREF_PLAN_ACTIVE_MONTH = "plan_active_month"
 private const val PREF_SELECTED_CALENDAR_DATES = "selected_calendar_dates"
 private const val PREF_SCHEDULE_SHIFTS = "schedule_shifts"
 private const val PREF_SCHEDULE_DEFAULT_USER = "schedule_default_user"
@@ -3573,11 +3710,28 @@ private fun saveRecipes(context: Context, recipes: Map<LocalDate, DailyRecipe>) 
     val serializedMap = recipes
         .filterValues { !it.isEmpty() }
         .mapKeys { (date, _) -> date.toString() }
-    val json = recipeGson.toJson(serializedMap)
-    context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        .edit()
-        .putString(PREF_RECIPES_JSON, json)
-        .apply()
+    val edit = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+    if (serializedMap.isEmpty()) {
+        edit.remove(PREF_RECIPES_JSON)
+    } else {
+        edit.putString(PREF_RECIPES_JSON, recipeGson.toJson(serializedMap))
+    }
+    edit.apply()
+}
+
+private fun clearExpiredRecipesIfNeeded(
+    context: Context,
+    currentRealMonth: YearMonth
+): Boolean {
+    val loaded = loadRecipes(context)
+    if (loaded.isEmpty()) return false
+    val firstDayOfCurrentMonth = currentRealMonth.atDay(1)
+    val remaining = loaded.filterKeys { !it.isBefore(firstDayOfCurrentMonth) }
+    if (remaining.size != loaded.size) {
+        saveRecipes(context, remaining)
+        return true
+    }
+    return false
 }
 
 private data class MealSectionDisplay(
@@ -4198,7 +4352,40 @@ private fun savePlannedSetDate(context: Context, date: LocalDate) {
     context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         .edit()
         .putString(PREF_PLANNED_SET_DATE, date.toString())
+        .putString(PREF_PLAN_ACTIVE_MONTH, YearMonth.from(date).toString())
         .apply()
+}
+
+private fun clearExpiredMonthlyPlanIfNeeded(
+    context: Context,
+    currentRealMonth: YearMonth,
+    currentDailyHours: Double
+): Boolean {
+    val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    val savedSetDate = loadPlannedSetDate(context)
+    val savedDates = loadSelectedCalendarDates(context)
+    val savedActiveMonth = prefs.getString(PREF_PLAN_ACTIVE_MONTH, null)
+        ?.let { runCatching { YearMonth.parse(it) }.getOrNull() }
+
+    val isSetDateExpired = savedSetDate != null && YearMonth.from(savedSetDate) != currentRealMonth
+    val areSelectedDatesExpired = savedDates.isNotEmpty() && savedDates.all { YearMonth.from(it) != currentRealMonth }
+    val isRecordedMonthExpired = savedActiveMonth != null && savedActiveMonth != currentRealMonth
+
+    if (isSetDateExpired || areSelectedDatesExpired || isRecordedMonthExpired) {
+        prefs.edit()
+            .putFloat(PREF_PLANNED_DAILY_HOURS, currentDailyHours.toFloat())
+            .remove(PREF_PLANNED_SET_DATE)
+            .remove(PREF_PLANNED_BASELINE_HOURS)
+            .putString(PREF_SELECTED_CALENDAR_DATES, "")
+            .putString(PREF_PLAN_ACTIVE_MONTH, currentRealMonth.toString())
+            .apply()
+        return true
+    }
+
+    if (savedActiveMonth != currentRealMonth) {
+        prefs.edit().putString(PREF_PLAN_ACTIVE_MONTH, currentRealMonth.toString()).apply()
+    }
+    return false
 }
 
 private fun clearPlannedSetDate(context: Context) {
@@ -4756,10 +4943,16 @@ private fun savePunchMode(context: Context, mode: Int) {
 private fun MonthPickerDialog(
     initialYearMonth: YearMonth,
     currentYearMonth: YearMonth,
+    futureMonthsWithData: Set<YearMonth> = emptySet(),
     onMonthSelected: (YearMonth) -> Unit,
     onDismissRequest: () -> Unit
 ) {
     var pickerYear by remember { mutableStateOf(initialYearMonth.year) }
+    val maxSelectableYear = maxOf(
+        currentYearMonth.year,
+        initialYearMonth.year,
+        futureMonthsWithData.maxOfOrNull { it.year } ?: currentYearMonth.year
+    )
 
     AlertDialog(
         onDismissRequest = onDismissRequest,
@@ -4782,7 +4975,7 @@ private fun MonthPickerDialog(
                 )
                 IconButton(
                     onClick = { pickerYear += 1 },
-                    enabled = pickerYear < currentYearMonth.year
+                    enabled = pickerYear < maxSelectableYear
                 ) {
                     Icon(
                         imageVector = Icons.Default.KeyboardArrowRight,
@@ -4805,15 +4998,17 @@ private fun MonthPickerDialog(
                             val isSelected = itemYearMonth == initialYearMonth
                             val isCurrentRealMonth = itemYearMonth == currentYearMonth
                             val isFuture = itemYearMonth.isAfter(currentYearMonth)
+                            val hasFutureData = isFuture && itemYearMonth in futureMonthsWithData
+                            val isSelectable = !isFuture || hasFutureData
 
                             val containerColor = when {
-                                isFuture -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
+                                !isSelectable -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
                                 isSelected -> MaterialTheme.colorScheme.primary
                                 isCurrentRealMonth -> MaterialTheme.colorScheme.primaryContainer
                                 else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                             }
                             val contentColor = when {
-                                isFuture -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                                !isSelectable -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
                                 isSelected -> MaterialTheme.colorScheme.onPrimary
                                 isCurrentRealMonth -> MaterialTheme.colorScheme.onPrimaryContainer
                                 else -> MaterialTheme.colorScheme.onSurface
@@ -4823,16 +5018,18 @@ private fun MonthPickerDialog(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(44.dp)
-                                    .clickable(enabled = !isFuture) {
+                                    .clickable(enabled = isSelectable) {
                                         onMonthSelected(itemYearMonth)
                                         onDismissRequest()
                                     },
                                 shape = RoundedCornerShape(8.dp),
                                 color = containerColor,
                                 contentColor = contentColor,
-                                border = if (isCurrentRealMonth && !isSelected) {
-                                    BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-                                } else null
+                                border = when {
+                                    isCurrentRealMonth && !isSelected -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                                    hasFutureData && !isSelected -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                                    else -> null
+                                }
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -4841,7 +5038,7 @@ private fun MonthPickerDialog(
                                     Text(
                                         text = "${m}月",
                                         style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = if (isSelected || isCurrentRealMonth) FontWeight.Bold else FontWeight.Normal
+                                        fontWeight = if (isSelected || isCurrentRealMonth || hasFutureData) FontWeight.Bold else FontWeight.Normal
                                     )
                                 }
                             }
